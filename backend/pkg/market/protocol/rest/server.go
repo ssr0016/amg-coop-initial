@@ -1,0 +1,134 @@
+package rest
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+
+	"amg-ecommerce/backend/pkg/identity/accesscontrol"
+	identityrest "amg-ecommerce/backend/pkg/identity/protocol/rest"
+)
+
+const productFields = "id,name,description,price_cents,stock,category,image,unit"
+
+type Server struct {
+	db *sql.DB
+}
+
+type product struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	Price       float64 `json:"price"`
+	Stock       int     `json:"stock"`
+	Category    string  `json:"category"`
+	Image       string  `json:"image"`
+	Unit        string  `json:"unit"`
+}
+
+type scanner interface{ Scan(...any) error }
+
+func NewServer(db *sql.DB, identity *identityrest.Server) http.Handler {
+	server := &Server{db: db}
+	mux := http.NewServeMux()
+	health := func(w http.ResponseWriter, _ *http.Request) {
+		respond(w, http.StatusOK, map[string]string{"status": "ok"})
+	}
+	mux.HandleFunc("GET /healthz", health)
+	mux.HandleFunc("GET /api/health", health)
+	identity.Mount(mux)
+	mux.HandleFunc("GET /api/products", server.products)
+	mux.HandleFunc("GET /api/products/{id}", server.product)
+	mux.HandleFunc("GET /api/admin/products", identity.Require(accesscontrol.ManageCatalog, server.adminProducts))
+	mux.HandleFunc("POST /api/admin/products", identity.Require(accesscontrol.ManageCatalog, server.createProduct))
+	mux.HandleFunc("PATCH /api/admin/products/{id}", identity.Require(accesscontrol.ManageCatalog, server.editProduct))
+	mux.HandleFunc("PUT /api/admin/products/{id}/availability", identity.Require(accesscontrol.ManageCatalog, server.setProductAvailability))
+	mux.HandleFunc("POST /api/admin/products/{id}/stock-adjustments", identity.Require(accesscontrol.ManageCatalog, server.adjustStock))
+	mux.HandleFunc("GET /api/admin/products/{id}/stock-adjustments", identity.Require(accesscontrol.ManageCatalog, server.stockHistory))
+	mux.HandleFunc("GET /api/cart", identity.Require(accesscontrol.Shop, server.getCart))
+	mux.HandleFunc("PATCH /api/cart/{id}", identity.Require(accesscontrol.Shop, server.updateCart))
+	mux.HandleFunc("POST /api/checkout", identity.Require(accesscontrol.Shop, server.checkout))
+	mux.HandleFunc("GET /api/orders", identity.Require(accesscontrol.Shop, server.memberOrders))
+	mux.HandleFunc("GET /api/admin/orders", identity.Require(accesscontrol.ManageOrders, server.adminOrders))
+	mux.HandleFunc("PATCH /api/admin/orders/{id}", identity.Require(accesscontrol.ManageOrders, server.adminFulfillment))
+	mux.HandleFunc("PATCH /api/orders/{id}/cancel", identity.Require(accesscontrol.Shop, server.cancelMemberOrder))
+	return identity.ProtectOrigin(mux)
+}
+
+func readProduct(row scanner) (product, error) {
+	var item product
+	err := scanProduct(row, &item)
+	return item, err
+}
+
+func scanProduct(row scanner, item *product, extra ...any) error {
+	var cents int
+	fields := []any{&item.ID, &item.Name, &item.Description, &cents, &item.Stock, &item.Category, &item.Image, &item.Unit}
+	err := row.Scan(append(fields, extra...)...)
+	item.Price = float64(cents) / 100
+	return err
+}
+
+func (s *Server) products(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.QueryContext(r.Context(), "SELECT "+productFields+" FROM products WHERE is_active ORDER BY display_order,id")
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer rows.Close()
+	products := make([]product, 0)
+	for rows.Next() {
+		item, err := readProduct(rows)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		products = append(products, item)
+	}
+	if err := rows.Err(); err != nil {
+		internal(w, err)
+		return
+	}
+	respond(w, 200, products)
+}
+
+func (s *Server) product(w http.ResponseWriter, r *http.Request) {
+	item, err := readProduct(s.db.QueryRowContext(r.Context(), "SELECT "+productFields+" FROM products WHERE id=$1 AND is_active", r.PathValue("id")))
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "Product not found.")
+		return
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	respond(w, 200, item)
+}
+
+func decode(w http.ResponseWriter, r *http.Request, value any) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil || decoder.Decode(new(any)) != io.EOF {
+		problem(w, 400, "Enter valid request details.")
+		return false
+	}
+	return true
+}
+
+func respond(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func problem(w http.ResponseWriter, status int, message string) {
+	respond(w, status, map[string]string{"error": message})
+}
+
+func internal(w http.ResponseWriter, err error) {
+	log.Printf("market request failed: %T", err)
+	problem(w, 500, "The market is temporarily unavailable.")
+}

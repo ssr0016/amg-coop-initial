@@ -1,36 +1,75 @@
 # AMG Co-op Market
 
-A browser-only e-commerce demo for a Philippine cooperative. Prices are in Philippine pesos and checkout uses Cash on Delivery / Pay to Admin.
+Next.js storefront with a Go and PostgreSQL backend for member applications, administrator review, account sessions, the public catalog, member carts, and COD orders with manual fulfillment. Both applications share one Git repository.
+
+- `frontend/` contains the Next.js app, assets, npm lockfile, and browser tests.
+- `backend/` contains the Go module and PostgreSQL migrations. See [backend authentication and RBAC](backend/docs/auth-rbac.md) for the layout and API contract.
+- `specs/` and `.specify/` contain the MarkDL and native Spec Kit feature artifacts and workflow.
 
 ## Run locally
 
-Use Node.js 22 or newer.
+Requirements include Node.js 22 or newer, Go 1.25 or newer, and PostgreSQL. Create an empty database you can use locally, then run the following from the repository root.
 
 ```sh
-npm ci
-npm run dev
+npm --prefix frontend ci
+
+export DATABASE_URL='postgres://localhost:5432/amg_market?sslmode=disable'
+export JWT_SIGNING_KEY="$(openssl rand -hex 32)"
+export ADMIN_EMAIL='admin@example.test'
+read -rsp 'Admin password: ' ADMIN_PASSWORD
+printf '\n'
+export ADMIN_PASSWORD
+(cd backend && go run ./cmd/market seed-admin)
+(cd backend && go run ./cmd/market)
 ```
 
-Open http://localhost:3000. To check the production build, run `npm run build` and then `npm start`.
+Enter a password of 12 to 72 bytes when prompted. Set the database URL for your local credentials. The command initializes the schema, seeds the catalog, and creates the administrator. Repeating it for the same administrator preserves the existing password. Keep the server running and start Next.js in another terminal.
 
-## Demo accounts
+```sh
+npm --prefix frontend run dev
+```
 
-| Role | Email | Password |
-| --- | --- | --- |
-| Admin | admin@coop.test | admin123 |
-| Approved member | member@coop.test | member123 |
-| Pending member | pending@coop.test | pending123 |
+Open http://localhost:3000. The default Go address is `127.0.0.1:8080`. If you change the browser URL, set `MARKET_ORIGIN` to that exact origin and restart Go. Set `MARKET_ADDR` and the Next.js server's `MARKET_API_URL` together when changing the backend address. Set `MARKET_API_URL` before `npm --prefix frontend run build` when building for another backend. An HTTPS origin enables Secure cookies for a TLS deployment.
 
-Use the **same browser profile and URL** when switching accounts. Register a member and try signing in before approval. Sign in as admin, open **Members**, and approve that application. Sign back in as the new member, add an item to your cart, and place a COD order. Sign back in as admin, open **Orders**, and save **Confirmed**, then **Paid**. The member can see the updated status in **My orders**.
+## Try the integrated flow
 
-Everything lives in localStorage for the current browser and origin. Clear the site's browser data to reset the demo. Use fictional member details and passwords.
+1. Browse the storefront and open a product detail without signing in.
+2. Register with a new email and member ID, then confirm sign-in reports that the application is pending.
+3. In a separate browser context, sign in as the bootstrapped administrator. Open **Admin → Members** and approve the application.
+4. Sign in as the approved member. Add a product, reopen **Cart**, and change the quantity.
+5. Open **Checkout**, enter a delivery address, and place a cash-on-delivery order.
+6. Confirm the order and its delivery address in **My orders**. In the admin session, open **Admin → Orders** to see the same order.
+7. As an administrator, start processing the order, enter a tracking reference, and mark the order shipped. Complete delivery after confirming COD collection. Check My orders for the updated status and tracking reference.
+8. To verify cancellation, place another order and cancel it before processing. The cart and public catalog then reflect the restored stock.
+9. Sign out. To verify rejection, register a second applicant and reject it as the administrator.
+10. Open **Admin → Products** and add an item. Use **Manage stock** to record a delivery or removal with a reason. Check the adjustment history and reload the storefront in the member session.
+11. Discontinue the item, verify that it is unavailable in the storefront, and relist it. A saved cart line remains visible and removable while the product is off sale.
 
-## Deploy and verify
+The storefront uses a 12-hour HttpOnly cookie backed by a revocable PostgreSQL record. API clients can use a Bearer access token and a rotating refresh token. PostgreSQL stores member carts and orders. Local storage contains sample data for the remaining demo screens. The app removes legacy demo passwords and session fields when it loads.
 
-Run `vercel deploy` from the project root, or import the project using the Next.js preset. No environment variables, database, or payment credentials are required.
+To test the Go API directly, follow the [local Postman order-flow guide](backend/docs/local-order-flow.md) and import its collection.
 
-With the app running on port 3000, run `npx playwright install chromium` once and then `npm run test:e2e`. The test uses an isolated browser context and leaves your demo data alone. Optionally set `DEMO_URL` to test a different URL.
+## Checks
 
-## Replace demo storage
+```sh
+(cd backend && go test -race ./... && go vet ./... && go build ./...)
+npm --prefix frontend run typecheck
+npm --prefix frontend run build
+(cd frontend && npx playwright install chromium)
+npm --prefix frontend run test:e2e
+npm --prefix frontend run test:commerce
+```
 
-`lib/models.ts` defines the records, `lib/seed.ts` supplies the fixtures, and `lib/storage.ts` owns persistence and the actions used by the UI. Keep the action inputs and display models when replacing the storage module with an asynchronous API client. Replace the browser snapshot subscription with fetched data and refresh it after writes. Production authentication and authorization, password hashing, and inventory/order transactions belong on the server. Demo credentials, session IDs, and personal details in localStorage are unsuitable for production.
+For the browser test, keep Go and Next.js running with a disposable database and export the same `ADMIN_EMAIL` and `ADMIN_PASSWORD` used for the seed. Set `MARKET_TEST_URL` if needed. Set `MARKET_CHROMIUM` to use a local Chromium-compatible executable. Both suites create synthetic member applications. The commerce suite places test orders and consumes stock. Use a fresh disposable database for each run.
+
+## Deployment paths
+
+Use `frontend/` as the frontend build directory and `backend/` as the Go build directory. If the repository is linked to Vercel, set its project Root Directory to `frontend`. [Vercel monorepo settings](https://vercel.com/docs/monorepos)
+
+## Demo and later slices
+
+Local checkout uses the merchandise subtotal and cash on delivery. Saved browser demo carts and orders are excluded from the live flow. Admin Products uses the live PostgreSQL catalog. Legacy manual payment settings and payment details remain demo screens. Xendit is the selected online payment provider, and its integration is deferred. Returns, refunds, and notifications are planned in the roadmap.
+
+The local audit flagged Next.js 16.4.3. The updated lockfile pins Next.js 16.5.1, and the audit of that lockfile returned zero findings. See the [Next.js security release](https://nextjs.org/blog/november-2026-security-release).
+
+See the [catalog and stock verification guide](specs/005-catalog-stock-management/quickstart.md), the [backend roadmap](specs/roadmap.md), the [membership and catalog spec](specs/001-membership-and-catalog/spec.md), and the [cart and checkout tasks](specs/002-cart-checkout-orders/tasks.md).
