@@ -44,6 +44,9 @@ Open http://localhost:3000. The default Go address is `127.0.0.1:8080`. If you c
 9. Sign out. To verify rejection, register a second applicant and reject it as the administrator.
 10. Open **Admin → Products** and add an item. Use **Manage stock** to record a delivery or removal with a reason. Check the adjustment history and reload the storefront in the member session.
 11. Discontinue the item, verify that it is unavailable in the storefront, and relist it. A saved cart line remains visible and removable while the product is off sale.
+12. For COD return testing, start Go with `MARKET_COD_RETURN_WINDOW=24h`. Request a return on a completed COD order in **My orders**, then use **Admin → Orders → Returns** to decide the case, record an external refund, and reconcile it. See the [return validation guide](specs/006-cod-returns-refunds/quickstart.md).
+
+Set `MARKET_COD_RETURN_WINDOW` to the elapsed duration approved by AMG before rollout. With the setting unset, existing cases remain available for review and new submissions are closed. The application records and reconciles external refund payments. Staff make the payment and handle any inventory adjustment separately.
 
 The storefront uses a 12-hour HttpOnly cookie backed by a revocable PostgreSQL record. API clients can use a Bearer access token and a rotating refresh token. PostgreSQL stores member carts and orders. Local storage contains sample data for the remaining demo screens. The app removes legacy demo passwords and session fields when it loads.
 
@@ -60,7 +63,7 @@ npm --prefix frontend run test:e2e
 npm --prefix frontend run test:commerce
 ```
 
-For the browser test, keep Go and Next.js running with a disposable database and export the same `ADMIN_EMAIL` and `ADMIN_PASSWORD` used for the seed. Set `MARKET_TEST_URL` if needed. Set `MARKET_CHROMIUM` to use a local Chromium-compatible executable. Both suites create synthetic member applications. The commerce suite places test orders and consumes stock. Use a fresh disposable database for each run.
+For the browser test, keep Go and Next.js running with a disposable database and export the same `ADMIN_EMAIL` and `ADMIN_PASSWORD` used for the seed. Set `MARKET_TEST_URL` if needed. Set `MARKET_CHROMIUM` to use a local Chromium-compatible executable. Both suites create synthetic member applications. The commerce suite places test orders, consumes stock, and uses the configured COD return window. Use a fresh disposable database for each run.
 
 ## Deployment paths
 
@@ -68,7 +71,7 @@ Use `frontend/` as the frontend build directory and `backend/` as the Go build d
 
 ## Demo and later slices
 
-Local checkout uses the merchandise subtotal and cash on delivery. Saved browser demo carts and orders are excluded from the live flow. Admin Products uses the live PostgreSQL catalog. Legacy manual payment settings and payment details remain demo screens. Xendit is the selected online payment provider, and its integration is deferred. Returns, refunds, and notifications are planned in the roadmap.
+Local checkout uses the merchandise subtotal and cash on delivery. Saved browser demo carts and orders are excluded from the live flow. Admin Products uses the live PostgreSQL catalog. Legacy manual payment settings and payment details remain demo screens. Xendit is the selected online payment provider, and its integration is deferred. Live COD returns and refunds use the Go API. Order notifications are planned in the roadmap.
 
 The local audit flagged Next.js 16.4.3. The updated lockfile pins Next.js 16.5.1, and the audit of that lockfile returned zero findings. See the [Next.js security release](https://nextjs.org/blog/november-2026-security-release).
 

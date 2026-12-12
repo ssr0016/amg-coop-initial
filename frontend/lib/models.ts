@@ -1,3 +1,5 @@
+import type { MemberReturn } from "./returns";
+
 export type User = {
   id: string; name: string; email: string; memberId: string; contact: string;
   role: "admin" | "member"; status: "pending" | "approved" | "rejected";
@@ -54,6 +56,9 @@ export type Order = {
   paymentMethod: "cod"; address?: string; status: OrderStatus; payment_reference: string; admin_notes: string;
   trackingReference?: string;
   cashCollectedAt?: string;
+  canRequestReturn?: boolean;
+  returnDeadline?: string;
+  returnCase?: MemberReturn;
   paymentAccount?: PaymentAccount;
   returnRequest?: {
     reason: typeof returnReasons[number]; details: string; photo?: string;

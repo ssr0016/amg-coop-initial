@@ -1,5 +1,6 @@
 "use client";
 
+import { LiveReturn } from "./live-returns";
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
@@ -316,10 +317,11 @@ export function PaymentDetails({ settings, orderId, order }: { settings: Setting
   </section>;
 }
 
-export function History({ orders, instructions, cancelLiveOrder }: {
+export function History({ orders, instructions, cancelLiveOrder, refreshOrders }: {
   orders: Order[];
   instructions: string;
   cancelLiveOrder: (id: string) => Promise<void>;
+  refreshOrders: () => void;
 }) {
   const act = useAction();
   const [cancelling, setCancelling] = useState(false);
@@ -425,6 +427,7 @@ export function History({ orders, instructions, cancelLiveOrder }: {
           )}
         </div>
       </details>
+      {order.address && <LiveReturn order={order} refresh={refreshOrders} />}
       {!order.address && canRequestReturn(order) && <div>
         <button type="button" className="text-link underline" aria-haspopup="dialog"
           onClick={() => setConfirmation({ order, action: "report" })}>Report an issue</button>

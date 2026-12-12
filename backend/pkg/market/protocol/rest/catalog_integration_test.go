@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"amg-ecommerce/backend/pkg/identity/auth"
 	"amg-ecommerce/backend/pkg/identity/auth/authimpl"
@@ -20,10 +21,12 @@ import (
 )
 
 type catalogFixture struct {
-	db      *sql.DB
-	handler http.Handler
-	admin   string
-	member  string
+	db       *sql.DB
+	handler  http.Handler
+	admin    string
+	member   string
+	memberID string
+	identity *identityrest.Server
 }
 
 type catalogProduct struct {
@@ -35,6 +38,11 @@ type catalogProduct struct {
 }
 
 func newCatalogFixture(t *testing.T) catalogFixture {
+	t.Helper()
+	return newMarketFixture(t, 0)
+}
+
+func newMarketFixture(t *testing.T, returnWindow time.Duration) catalogFixture {
 	t.Helper()
 	dsn := os.Getenv("MARKET_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -57,10 +65,18 @@ func newCatalogFixture(t *testing.T) catalogFixture {
 		t.Fatal(err)
 	}
 
-	f := catalogFixture{db: db, handler: marketrest.NewServer(db, identityrest.NewServer(service, "http://localhost:3000"))}
+	identity := identityrest.NewServer(service, "http://localhost:3000")
+	f := catalogFixture{db: db, identity: identity, handler: marketrest.NewServerWithReturnWindow(db, identity, returnWindow)}
 	f.admin = f.login(t, "catalog-admin@example.test")
+	f.memberID, f.member = f.addApprovedMember(t)
+	return f
+}
+
+func (f catalogFixture) addApprovedMember(t *testing.T) (string, string) {
+	t.Helper()
+	ctx := context.Background()
 	var memberID string
-	if err := db.QueryRowContext(ctx, "SELECT gen_random_uuid()::text").Scan(&memberID); err != nil {
+	if err := f.db.QueryRowContext(ctx, "SELECT gen_random_uuid()::text").Scan(&memberID); err != nil {
 		t.Fatal(err)
 	}
 	email := memberID + "@example.test"
@@ -68,12 +84,11 @@ func newCatalogFixture(t *testing.T) catalogFixture {
 		"email": email, "password": "test-password", "name": "Catalog Member", "memberId": "CAT-" + memberID[:8], "contact": "09123456789",
 	})
 	var accountID string
-	if err := db.QueryRowContext(ctx, "SELECT id FROM accounts WHERE email=$1", email).Scan(&accountID); err != nil {
+	if err := f.db.QueryRowContext(ctx, "SELECT id FROM accounts WHERE email=$1", email).Scan(&accountID); err != nil {
 		t.Fatal(err)
 	}
 	f.expect(t, 200, "PATCH", "/api/admin/members/"+accountID, f.admin, map[string]string{"status": "approved"})
-	f.member = f.login(t, email)
-	return f
+	return accountID, f.login(t, email)
 }
 
 func (f catalogFixture) login(t *testing.T, email string) string {

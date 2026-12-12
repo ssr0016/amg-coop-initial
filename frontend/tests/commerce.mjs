@@ -131,6 +131,59 @@ try {
   assert.ok((await read(member, "orders"))[0].cashCollectedAt);
   console.log("PASS authorized COD fulfillment, shipment tracking, and recorded cash collection");
 
+  const returnStarted = Date.now();
+  await page.getByRole("button", { name: "Request a return", exact: true }).click();
+  await page.getByLabel("Return reason", { exact: true }).fill("Items damaged in transit");
+  await page.getByRole("button", { name: "Submit return request", exact: true }).click();
+  await page.getByText("Return request submitted.", { exact: true }).waitFor();
+  assert.ok(Date.now() - returnStarted < 120_000);
+  const secondPage = await secondSession.newPage();
+  await secondPage.goto("/orders");
+  await secondPage.getByRole("region", { name: "Return status" }).getByText("Return pending", { exact: true }).waitFor();
+  const [submitted] = await read(secondSession, "orders");
+  assert.equal(submitted.returnCase.reason, "Items damaged in transit");
+
+  await adminPage.getByRole("button", { name: "Returns", exact: true }).click();
+  await adminPage.getByLabel("Filter returns by status").selectOption("pending");
+  await adminPage.getByRole("button", { name: "View return", exact: true }).click();
+  const returnDetail = adminPage.getByRole("article", { name: "Return details" });
+  await returnDetail.getByLabel("Returned items physically received").check();
+  await returnDetail.getByRole("button", { name: "Approve return", exact: true }).click();
+  await returnDetail.getByRole("button", { name: "Record refund payment", exact: true }).waitFor();
+
+  const refundPesos = (reviewed.totalCents / 100).toFixed(2);
+  const refundReference = `COD-QA-${randomBytes(4).toString("hex")}`;
+  const paidAt = new Date().toISOString();
+  await returnDetail.getByLabel("Amount paid (PHP)", { exact: true }).fill(refundPesos);
+  await returnDetail.getByLabel("Payment method", { exact: true }).selectOption("cash");
+  await returnDetail.getByLabel("Receipt or transaction reference", { exact: true }).fill(refundReference);
+  await returnDetail.getByLabel("Payment date and time").fill(paidAt);
+  await returnDetail.getByRole("button", { name: "Record refund payment", exact: true }).click();
+  await returnDetail.getByLabel("Payment action").selectOption("correct");
+  const correctedReference = `${refundReference}-CORRECTED`;
+  await returnDetail.getByLabel("Receipt or transaction reference", { exact: true }).fill(correctedReference);
+  await returnDetail.getByLabel("Reason for correction").fill("Receipt transcription corrected");
+  await returnDetail.getByRole("button", { name: "Save payment correction", exact: true }).click();
+  await returnDetail.getByText("Payment details corrected", { exact: true }).waitFor();
+
+  await returnDetail.getByLabel("Amount paid (PHP)", { exact: true }).fill(refundPesos);
+  await returnDetail.getByLabel("Receipt or transaction reference", { exact: true }).fill(correctedReference);
+  await returnDetail.getByRole("button", { name: "Confirm reconciliation", exact: true }).click();
+  await returnDetail.getByRole("region", { name: "Return audit history" }).getByText("Refund reconciled", { exact: true }).waitFor();
+  await adminPage.getByLabel("Filter returns by status").selectOption("awaiting_reconciliation");
+  await adminPage.getByText("No returns match this status.", { exact: true }).waitFor();
+  await secondPage.reload();
+  await secondPage.getByRole("region", { name: "Return status" }).getByText("Refund paid", { exact: true }).waitFor();
+  const [afterRefund] = await read(secondSession, "orders");
+  assert.equal(afterRefund.status, "completed");
+  assert.equal(afterRefund.cashCollectedAt, submitted.cashCollectedAt);
+  assert.deepEqual(afterRefund.items, created.items);
+  assert.equal(afterRefund.returnCase.approvedAmountCents, String(reviewed.totalCents));
+  assert.ok(!JSON.stringify(afterRefund).includes(refundReference));
+  assert.deepEqual(await read(other, "orders"), []);
+  assert.equal((await read(member, `products/${rice.id}`)).stock, rice.stock - 2);
+  console.log("PASS live COD return, approval, refund recording and correction, reconciliation, and member privacy");
+
   const remaining = rice.stock - 2;
   await quantity(member, coffee.id, 1);
   const memberCart = await quantity(member, rice.id, remaining);

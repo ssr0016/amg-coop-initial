@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "AMG Market - Local Order Flow",
-    "description": "Run folders in order on a disposable database. Set the local adminPassword variable to the password used for seed-admin. Sign in again as needed before fulfillment. This collection covers the current COD and administrator catalog flows. Xendit integration is deferred.",
+    "description": "Run folders in order on a disposable database. Set the local adminPassword variable to the password used for seed-admin. Sign in again as needed before fulfillment. This collection covers COD orders, administrator catalog, and live COD returns. Start Go with MARKET_COD_RETURN_WINDOW=24h to run the returns folder. Xendit integration is deferred.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -102,6 +102,36 @@
     },
     {
       "key": "catalogTestAdjustmentId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "returnOrderId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "returnCaseId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "returnVersion",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "returnAmountCents",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "returnPaymentReference",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "returnPaidAt",
       "value": "",
       "type": "string"
     }
@@ -1087,7 +1117,8 @@
                   "        pm.test(\"Tracking saved\", () => pm.expect(order.trackingReference).to.equal(pm.variables.get(\"trackingReference\")));",
                   "        pm.test(\"Cash collection timestamp saved\", () => pm.expect(order.cashCollectedAt).to.be.a(\"string\").and.not.be.empty);",
                   "    }",
-                  "}"
+                  "}",
+                  "pm.collectionVariables.set('returnOrderId', pm.collectionVariables.get('orderId'));"
                 ]
               }
             }
@@ -1911,7 +1942,319 @@
       ]
     },
     {
-      "name": "6. JWT refresh and logout",
+      "name": "6. COD returns and refunds",
+      "item": [
+        {
+          "name": "Request a return for the completed COD order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{returnOrderId}}/return",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requestId\": \"{{$guid}}\",\n  \"reason\": \"Damaged order\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const receipt = pm.response.json();",
+                  "pm.collectionVariables.set('returnCaseId', receipt.caseId);",
+                  "pm.collectionVariables.set('returnVersion', receipt.version);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List pending return cases",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/admin/returns?status=pending",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Approve after receiving returned items",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/returns/{{returnCaseId}}/decision",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requestId\": \"{{$guid}}\",\n  \"expectedVersion\": {{returnVersion}},\n  \"decision\": \"approve\",\n  \"receivedReturn\": true\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('returnVersion', pm.response.json().version);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read approved refund amount",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/admin/returns/{{returnCaseId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('returnAmountCents', pm.response.json().refund.approvedAmountCents);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Record external cash refund",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/returns/{{returnCaseId}}/payment",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requestId\": \"{{$guid}}\",\n  \"expectedVersion\": {{returnVersion}},\n  \"amountCents\": \"{{returnAmountCents}}\",\n  \"method\": \"cash\",\n  \"reference\": \"{{returnPaymentReference}}\",\n  \"paidAt\": \"{{returnPaidAt}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('returnPaymentReference', pm.variables.replaceIn('QA-{{$guid}}'));",
+                  "pm.collectionVariables.set('returnPaidAt', new Date().toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('returnVersion', pm.response.json().version);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Correct a receipt reference",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/returns/{{returnCaseId}}/payment/correct",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requestId\": \"{{$guid}}\",\n  \"expectedVersion\": {{returnVersion}},\n  \"method\": \"cash\",\n  \"reference\": \"{{returnPaymentReference}}\",\n  \"paidAt\": \"{{returnPaidAt}}\",\n  \"reason\": \"Correct receipt transcription\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('returnPaymentReference', pm.collectionVariables.get('returnPaymentReference') + '-corrected');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('returnVersion', pm.response.json().version);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reconcile the recorded refund",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/returns/{{returnCaseId}}/reconciliation",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requestId\": \"{{$guid}}\",\n  \"expectedVersion\": {{returnVersion}},\n  \"amountCents\": \"{{returnAmountCents}}\",\n  \"reference\": \"{{returnPaymentReference}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('returnVersion', pm.response.json().version);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Verify paid status in member order history",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/orders",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const order = pm.response.json().find(row => row.id === pm.collectionVariables.get('returnOrderId'));",
+                  "pm.test('Order is completed and refund is paid', () => { pm.expect(order.status).to.eql('completed'); pm.expect(order.returnCase.status).to.eql('paid'); });",
+                  "pm.test('Staff payment reference is private', () => pm.expect(order.returnCase).not.to.have.property('reference'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "7. JWT refresh and logout",
       "item": [
         {
           "name": "Refresh the member token pair",

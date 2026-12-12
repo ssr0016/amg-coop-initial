@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"time"
 
 	"amg-ecommerce/backend/pkg/identity/accesscontrol"
 	identityrest "amg-ecommerce/backend/pkg/identity/protocol/rest"
@@ -15,7 +16,8 @@ import (
 const productFields = "id,name,description,price_cents,stock,category,image,unit"
 
 type Server struct {
-	db *sql.DB
+	db           *sql.DB
+	returnWindow time.Duration
 }
 
 type product struct {
@@ -32,7 +34,11 @@ type product struct {
 type scanner interface{ Scan(...any) error }
 
 func NewServer(db *sql.DB, identity *identityrest.Server) http.Handler {
-	server := &Server{db: db}
+	return NewServerWithReturnWindow(db, identity, 0)
+}
+
+func NewServerWithReturnWindow(db *sql.DB, identity *identityrest.Server, returnWindow time.Duration) http.Handler {
+	server := &Server{db: db, returnWindow: returnWindow}
 	mux := http.NewServeMux()
 	health := func(w http.ResponseWriter, _ *http.Request) {
 		respond(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -55,6 +61,13 @@ func NewServer(db *sql.DB, identity *identityrest.Server) http.Handler {
 	mux.HandleFunc("GET /api/admin/orders", identity.Require(accesscontrol.ManageOrders, server.adminOrders))
 	mux.HandleFunc("PATCH /api/admin/orders/{id}", identity.Require(accesscontrol.ManageOrders, server.adminFulfillment))
 	mux.HandleFunc("PATCH /api/orders/{id}/cancel", identity.Require(accesscontrol.Shop, server.cancelMemberOrder))
+	mux.HandleFunc("POST /api/orders/{orderId}/return", identity.Require(accesscontrol.Shop, server.submitReturn))
+	mux.HandleFunc("GET /api/admin/returns", identity.Require(accesscontrol.ManageOrders, server.adminReturns))
+	mux.HandleFunc("GET /api/admin/returns/{caseId}", identity.Require(accesscontrol.ManageOrders, server.adminReturnDetail))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/decision", identity.Require(accesscontrol.ManageOrders, server.decideReturn))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/payment", identity.Require(accesscontrol.ManageOrders, server.recordReturnPayment))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/payment/correct", identity.Require(accesscontrol.ManageOrders, server.correctReturnPayment))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/reconciliation", identity.Require(accesscontrol.ManageOrders, server.reconcileReturn))
 	return identity.ProtectOrigin(mux)
 }
 

@@ -1,6 +1,7 @@
 import type {
   AdminProduct, CartChange, CheckoutInput, MarketCart, Order, Product, ProductInput, StockAdjustment, StockAdjustmentInput, StockHistory, User,
 } from "./models";
+import type { ReturnAction, ReturnDetail, ReturnQueue, ReturnReceipt, ReturnStatus } from "./returns";
 
 export class MarketAPIError extends Error {
   constructor(readonly status: number, message: string) {
@@ -40,6 +41,18 @@ export const api = {
   checkout: (input: CheckoutInput) => post<{ id: string }>("checkout", input),
   orders: (signal: AbortSignal) => orders("orders", signal),
   adminOrders: (signal: AbortSignal) => orders("admin/orders", signal),
+  submitReturn: (orderId: string, input: { requestId: string; reason: string; details: string }) =>
+    post<ReturnReceipt>(`orders/${encodeURIComponent(orderId)}/return`, input),
+  adminReturns: (status: ReturnStatus | "", signal: AbortSignal, before?: string) => {
+    const query = new URLSearchParams();
+    if (status) query.set("status", status);
+    if (before) query.set("before", before);
+    return request<ReturnQueue>(`admin/returns?${query}`, { signal });
+  },
+  adminReturn: (id: string, signal: AbortSignal, beforeEvent?: string) =>
+    request<ReturnDetail>(`admin/returns/${encodeURIComponent(id)}${beforeEvent ? `?beforeEvent=${encodeURIComponent(beforeEvent)}` : ""}`, { signal }),
+  returnAction: (id: string, expectedVersion: number, requestId: string, action: ReturnAction) =>
+    post<ReturnReceipt>(`admin/returns/${encodeURIComponent(id)}/${action.path}`, { ...action.body, expectedVersion, requestId }),
   fulfill: (id: string, input: { status: Order["status"]; expectedStatus: Order["status"]; trackingReference?: string; cashCollected?: boolean }) =>
     request<void>(`admin/orders/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(input) }),
   cancelOrder: (id: string) => request<void>(`orders/${encodeURIComponent(id)}/cancel`, { method: "PATCH" }),

@@ -49,7 +49,14 @@ func Run(ctx context.Context, seed bool) error {
 		parsed.User != nil || origin != parsed.Scheme+"://"+parsed.Host {
 		return errors.New("MARKET_ORIGIN must be the browser origin without a trailing slash")
 	}
-	handler := marketrest.NewServer(db, identityrest.NewServer(service, origin))
+	var returnWindow time.Duration
+	if value := os.Getenv("MARKET_COD_RETURN_WINDOW"); value != "" {
+		returnWindow, err = time.ParseDuration(value)
+		if err != nil || returnWindow <= 0 {
+			return errors.New("MARKET_COD_RETURN_WINDOW must be a positive duration, such as 24h")
+		}
+	}
+	handler := marketrest.NewServerWithReturnWindow(db, identityrest.NewServer(service, origin), returnWindow)
 	server := &http.Server{
 		Addr: setting("MARKET_ADDR", "127.0.0.1:8080"), Handler: http.TimeoutHandler(handler, 10*time.Second, "request timed out"),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
