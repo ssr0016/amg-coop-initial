@@ -1,0 +1,7 @@
+# Data Model
+
+- **Account.id** — UUID. **Account.email** and **Account.member_id** — normalized, unique identifiers. **Account.password_hash** — bcrypt verifier. **Account.role** — member or admin. **Account.status** — pending, approved, or rejected. An account with the member role requires a member ID or username. **Account.username** — optional unique lowercase identifier of 1 to 64 letters, digits, periods, underscores, or hyphens. **Account.bootstrap_admin** — defaults to false and requires the admin role when true. Pending member status can transition once to approved or rejected.
+- **Session.token_hash** — unique digest. **Session.account_id** — owning account. **Session.expires_at** — twelve-hour expiry. Browser logout deletes its session. A role change deletes all browser sessions for the affected account. Guards also verify account status.
+- **RefreshFamily.id** — generated numeric identifier. **RefreshFamily.account_id** — owning account. **RefreshFamily.expires_at** — fixed seven-day expiry from login. **RefreshFamily.revoked** — set on refresh-token reuse, JWT logout, or role change.
+- **RefreshToken.hash** — unique digest. **RefreshToken.family_id** — owning family. **RefreshToken.consumed** — set when rotation replaces the token.
+- **Product.id** — stable catalog slug. **Product.price_cents** — positive integer centavos. **Product.stock** — nonnegative count. Product rows also hold name, description, category, image, unit, and display order.

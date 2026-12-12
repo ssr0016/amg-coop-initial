@@ -1,0 +1,87 @@
+import type {
+  AdminProduct, CartChange, CheckoutInput, MarketCart, Order, Product, ProductInput, StockAdjustment, StockAdjustmentInput, StockHistory, User,
+} from "./models";
+
+export class MarketAPIError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await fetch(`/api/${path}`, {
+    ...options,
+    cache: "no-store",
+    headers: options.body ? { "Content-Type": "application/json" } : undefined,
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => undefined) as { error?: string } | undefined;
+    throw new MarketAPIError(response.status, body?.error ?? "The market is temporarily unavailable.");
+  }
+  if (response.status === 204) return undefined as T;
+  return response.json() as Promise<T>;
+}
+
+const post = <T,>(path: string, input?: object) =>
+  request<T>(path, { method: "POST", body: input ? JSON.stringify(input) : undefined });
+
+async function orders(path: string, signal: AbortSignal) {
+  const rows = await request<Omit<Order, "payment_reference" | "admin_notes">[]>(path, { signal });
+  return rows.map((order) => ({ ...order, payment_reference: "", admin_notes: "" }));
+}
+
+const adminProductPath = (id: string) => `admin/products/${encodeURIComponent(id)}`;
+
+export const api = {
+  cart: (signal?: AbortSignal) => request<MarketCart>("cart", { signal }),
+  updateCart: (id: string, change: CartChange) => request<MarketCart>(`cart/${encodeURIComponent(id)}`, {
+    method: "PATCH", body: JSON.stringify(change === "add" ? { add: true } : { quantity: change }),
+  }),
+  checkout: (input: CheckoutInput) => post<{ id: string }>("checkout", input),
+  orders: (signal: AbortSignal) => orders("orders", signal),
+  adminOrders: (signal: AbortSignal) => orders("admin/orders", signal),
+  fulfill: (id: string, input: { status: Order["status"]; expectedStatus: Order["status"]; trackingReference?: string; cashCollected?: boolean }) =>
+    request<void>(`admin/orders/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(input) }),
+  cancelOrder: (id: string) => request<void>(`orders/${encodeURIComponent(id)}/cancel`, { method: "PATCH" }),
+  register: (input: Pick<User, "name" | "email" | "memberId" | "contact"> & { password: string }) =>
+    post<{ status: "pending"; message: string }>("auth/register", input),
+  login: (email: string, password: string) => post<User>("auth/login", { email, password }),
+  logout: () => post<void>("auth/logout"),
+  session: async (signal: AbortSignal) => {
+    try {
+      return await request<User>("auth/me", { signal });
+    } catch (error) {
+      if (error instanceof MarketAPIError && error.status === 401) return null;
+      throw error;
+    }
+  },
+  members: (signal: AbortSignal) => request<User[]>("admin/members", { signal }),
+  review: (id: string, status: "approved" | "rejected") => request<User>(`admin/members/${encodeURIComponent(id)}`, {
+    method: "PATCH", body: JSON.stringify({ status }),
+  }),
+  adminProducts: (signal?: AbortSignal) => request<AdminProduct[]>("admin/products", { signal }),
+  createProduct: (input: ProductInput) => post<AdminProduct>("admin/products", input),
+  editProduct: (id: string, input: ProductInput) => request<AdminProduct>(adminProductPath(id), {
+    method: "PATCH", body: JSON.stringify(input),
+  }),
+  setProductAvailability: (id: string, active: boolean) => request<AdminProduct>(`${adminProductPath(id)}/availability`, {
+    method: "PUT", body: JSON.stringify({ active }),
+  }),
+  adjustStock: (id: string, input: StockAdjustmentInput) =>
+    post<StockAdjustment>(`${adminProductPath(id)}/stock-adjustments`, input),
+  stockHistory: (id: string, signal: AbortSignal, before?: string) =>
+    request<StockHistory>(`${adminProductPath(id)}/stock-adjustments${before ? `?before=${encodeURIComponent(before)}` : ""}`, { signal }),
+  products: (signal: AbortSignal) => request<Product[]>("products", { signal }),
+  product: async (id: string, signal: AbortSignal) => {
+    try {
+      return await request<Product>(`products/${encodeURIComponent(id)}`, { signal });
+    } catch (error) {
+      if (error instanceof MarketAPIError && error.status === 404) return null;
+      throw error;
+    }
+  },
+};
+
+export function errorMessage(error: unknown) {
+  return error instanceof MarketAPIError ? error.message : "The market is temporarily unavailable. Please try again.";
+}

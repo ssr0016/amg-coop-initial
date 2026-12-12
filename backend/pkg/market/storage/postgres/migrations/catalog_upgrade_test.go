@@ -1,0 +1,102 @@
+package migrations
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+)
+
+func TestCatalogUpgradeFromIdentityMigration(t *testing.T) {
+	dsn := os.Getenv("MARKET_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set MARKET_TEST_DATABASE_URL to an empty disposable PostgreSQL database")
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	schema := fmt.Sprintf("catalog_upgrade_%d", time.Now().UnixNano())
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE SCHEMA " + schema)
+	t.Cleanup(func() {
+		cleanupDB, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer cleanupDB.Close()
+		if _, err := cleanupDB.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	exec("SET search_path TO " + schema)
+	exec("CREATE TABLE schema_migrations (name TEXT PRIMARY KEY)")
+	entries, err := migrations.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name > "005_identity.sql" {
+			continue
+		}
+		script, err := migrations.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(string(script))
+		exec("INSERT INTO schema_migrations VALUES ($1)", name)
+	}
+	exec(`
+INSERT INTO accounts (id,name,email,password_hash,member_id,role,status)
+VALUES ('1f88ddb7-b6cc-4739-b811-0ced6517efe7','Upgrade fixture','upgrade@example.test','fixture','UPGRADE','member','approved');
+INSERT INTO carts (account_id,revision) VALUES ('1f88ddb7-b6cc-4739-b811-0ced6517efe7',3);
+INSERT INTO cart_items (account_id,product_id,quantity) VALUES ('1f88ddb7-b6cc-4739-b811-0ced6517efe7','rice',2);
+INSERT INTO orders (id,account_id,cart_revision,address,total_cents,payment_method,status)
+VALUES ('ead34ea2-e324-45a9-8001-7da62bcd01e8','1f88ddb7-b6cc-4739-b811-0ced6517efe7',2,'Fixture address',15000,'cod','confirmed');
+INSERT INTO order_items (order_id,product_id,name,price_cents,quantity)
+VALUES ('ead34ea2-e324-45a9-8001-7da62bcd01e8','rice','Original rice',15000,1);
+UPDATE products SET stock=27 WHERE id='rice';
+`)
+	for range 2 {
+		if err := Run(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stock, price, cartUnits, orderUnits, orderPrice int
+	var active bool
+	var orderName string
+	err = db.QueryRowContext(ctx, `
+SELECT p.stock,p.price_cents,p.is_active,c.quantity,i.quantity,i.price_cents,i.name
+FROM products p JOIN cart_items c ON c.product_id=p.id JOIN order_items i ON i.product_id=p.id
+JOIN orders o ON o.id=i.order_id
+WHERE p.id='rice' AND o.status='confirmed' AND o.id='ead34ea2-e324-45a9-8001-7da62bcd01e8'`).Scan(
+		&stock, &price, &active, &cartUnits, &orderUnits, &orderPrice, &orderName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stock != 27 || price != 16500 || !active || cartUnits != 2 || orderUnits != 1 || orderPrice != 15000 || orderName != "Original rice" {
+		t.Fatalf("upgrade changed saved data: %d %d %t %d %d %d %q", stock, price, active, cartUnits, orderUnits, orderPrice, orderName)
+	}
+	var history, inactive int
+	if err := db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM stock_adjustments),(SELECT count(*) FROM products WHERE NOT is_active)").Scan(&history, &inactive); err != nil {
+		t.Fatal(err)
+	}
+	if history != 0 || inactive != 0 {
+		t.Fatalf("upgrade left %d adjustments and %d inactive products", history, inactive)
+	}
+}
