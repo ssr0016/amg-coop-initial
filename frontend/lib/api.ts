@@ -2,6 +2,7 @@ import type {
   AdminProduct, CartChange, CheckoutInput, MarketCart, Order, Product, ProductInput, StockAdjustment, StockAdjustmentInput, StockHistory, User,
 } from "./models";
 import type { ReturnAction, ReturnDetail, ReturnQueue, ReturnReceipt, ReturnStatus } from "./returns";
+import type { OrderReceipt } from "./receipts";
 
 export class MarketAPIError extends Error {
   constructor(readonly status: number, message: string) {
@@ -40,6 +41,8 @@ export const api = {
   }),
   checkout: (input: CheckoutInput) => post<{ id: string }>("checkout", input),
   orders: (signal: AbortSignal) => orders("orders", signal),
+  orderReceipt: (id: string, signal: AbortSignal) =>
+    request<OrderReceipt>(`orders/${encodeURIComponent(id)}/receipt`, { signal }),
   adminOrders: (signal: AbortSignal) => orders("admin/orders", signal),
   submitReturn: (orderId: string, input: { requestId: string; reason: string; details: string }) =>
     post<ReturnReceipt>(`orders/${encodeURIComponent(orderId)}/return`, input),

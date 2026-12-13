@@ -10,7 +10,29 @@ Use the repository's native Spec Kit specify, plan, tasks, and implement workflo
 | [Catalog and stock management](005-catalog-stock-management/spec.md) | Catalog and orders | Administrators can publish, edit, discontinue, and relist products and record stock adjustments while preserving existing carts and order history. | Verified locally with PostgreSQL, browser suites, and Postman. |
 | Xendit checkout | Transactional checkout and fulfillment | Add online checkout, reconcile payment status and amounts, and release reserved stock safely when a payment attempt ends unsuccessfully. | Deferred. Xendit is the selected provider. The [superseded PayMongo draft](004-paymongo-checkout/spec.md) is kept for reference. |
 | [COD returns and refunds](006-cod-returns-refunds/spec.md) | Completed COD orders with recorded cash collection | An eligible member can open a return, staff can decide it once, and an externally paid refund can be recorded and reconciled with an audit history. | Verified locally with PostgreSQL and browser suites. AMG sets the return window before rollout. Xendit refunds depend on Xendit checkout. |
+| [Downloadable order receipts](007-cod-order-receipts/spec.md) | Order history and confirmed payment | Members can view their full itemized payment receipt and download a PDF from My Orders. | COD verified locally with PostgreSQL and Chromium. |
+| [Item-level returns and replacements](#item-level-returns-and-replacements) | COD returns, order items, and stock management | Members can report affected items, attach photos, choose a preferred resolution, and exchange messages with staff. Staff can fulfill a replacement or record a refund and make its confirmation available to the member. | Planned. |
 | Order notifications | Persisted order, payment, delivery, and return events | Queue notifications transactionally and retry delivery without duplicate events. Start with email for order placement, payment, shipment, delivery, and return resolution. Confirm channels and provider with AMG. | Planned. |
 | Hands-on AWS deployment | Verified workflows and deployment readiness | Walk through cost review, network and secrets setup, app and PostgreSQL deployment, HTTPS, migrations, smoke tests, restore, and teardown in a user-approved staging environment. | Planned. |
 
 Before public checkout, confirm delivery coverage, fees, cancellation and return policies, and provider accounts. Next.js 16.5.1 cleared the local npm audit. Run the dependency audit again before deploying and verify any framework upgrade with the full browser suite. Keep AWS provisioning and live payment testing pending until the relevant account and cost decisions are approved.
+
+## Checkout through delivery
+
+- **COD** — Create the order ID and show order confirmation at checkout. Staff process and ship the order, add tracking, and confirm delivery and cash collection before completing it. The payment receipt becomes available when collection is recorded.
+- **Online payment (deferred)** — Create the order ID at checkout and show that payment is pending. Once Xendit confirms payment, make the receipt available and release the order for processing, shipment, and delivery.
+- **Notifications (planned)** — Start with email for order confirmation, confirmed payment, shipment, delivery, and return resolution. Keep the member’s order and tracking status available from My Orders.
+
+## Order payment receipts
+
+- In **My Orders**, give the order owner **View Receipt** and **Download PDF** for completed COD orders with confirmed cash collection. Orders remain eligible even when the member has no return case.
+- Include seller and buyer names, order number, order and payment dates, payment method, item names, quantities, unit prices, applicable charges and discounts, and the total amount paid. Use the stored order lines and amounts so later catalog changes do not alter the receipt.
+- Keep the original receipt available after a refund. Show the refund amount and date on a separate downloadable refund confirmation linked to the same order.
+
+## Item-level returns and replacements
+
+- The member selects the affected order items and quantities, enters a reason, can attach photos of the damage, and chooses **Refund** or **Replacement** as the preferred resolution.
+- The member and authorized staff can post messages with optional photo attachments in the return case. Each message shows its sender and timestamp. Staff can send return instructions and offer a refund for the member to accept if replacement stock is unavailable.
+- For an approved replacement, staff record the replacement item and quantity, update stock when issuing the replacement, and can add tracking or pickup details and a photo of the outgoing item. The member can download a replacement slip and confirm receipt with an optional note and photo.
+- For a refund, calculate the amount from the approved items, quantities, and original order amounts. After staff record payment, the member can download a refund confirmation. Staff can attach a supporting payment receipt and share a copy with sensitive details redacted.
+- Confirm item-level refund amounts, return pickup or drop-off rules, and stock handling for damaged items with AMG before implementation.

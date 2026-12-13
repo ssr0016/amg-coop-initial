@@ -4,6 +4,7 @@ import Image from "next/image";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, CircleAlert, LoaderCircle, Package, PackageOpen } from "lucide-react";
 import { getOrderResolution, resolutionLabels, statusLabel, type Order, type OrderStatus } from "../lib/models";
+import { returnStatusLabel, type ReturnStatus } from "../lib/returns";
 
 const ActionContext = createContext<(action: () => void, message?: string) => boolean>(() => false);
 export const useAction = () => useContext(ActionContext);
@@ -93,6 +94,10 @@ export function Status({ value }: { value: OrderStatus }) {
     {value === "completed" && <Check size={14} aria-hidden />}
     {statusLabel[value]}
   </span>;
+}
+
+export function ReturnStatusBadge({ value }: { value: ReturnStatus | "paid" }) {
+  return <span className={`status return-status-${value}`}>{returnStatusLabel[value]}</span>;
 }
 
 export function OrderStatusBadges({ order }: { order: Order }) {

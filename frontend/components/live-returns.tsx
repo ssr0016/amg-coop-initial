@@ -2,8 +2,9 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import { api, MarketAPIError, errorMessage } from "../lib/api";
-import { formatCentavos, returnStatusLabel, type ReturnReceipt } from "../lib/returns";
+import { formatCentavos, type ReturnReceipt } from "../lib/returns";
 import type { Order } from "../lib/models";
+import { ReturnStatusBadge } from "./shared";
 
 export function useReturnMutation<T>(
   send: (requestId: string, input: T) => Promise<ReturnReceipt>,
@@ -68,7 +69,7 @@ export function LiveReturn({ order, refresh }: { order: Order; refresh: () => vo
   return <>
     {notice && <p className="callout" role="status">{notice}</p>}
     {result && <section className="callout stack" aria-label="Return status">
-      <h3>{returnStatusLabel[result.status]}</h3>
+      <h3><ReturnStatusBadge value={result.status} /></h3>
       <p className="whitespace-pre-wrap wrap-anywhere">{result.reason}</p>
       {result.details && <p className="whitespace-pre-wrap wrap-anywhere">{result.details}</p>}
       <p className="muted text-sm">Submitted <time dateTime={result.submittedAt}>{new Date(result.submittedAt).toLocaleString()}</time></p>

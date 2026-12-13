@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { PDFDocument } from "pdf-lib";
 import { chromium } from "playwright";
 
 const baseURL = process.env.MARKET_TEST_URL ?? "http://localhost:3000";
@@ -27,7 +29,7 @@ try {
     const suffix = randomBytes(6).toString("hex");
     const credentials = { email: `commerce-${suffix}@example.test`, password: randomBytes(16).toString("hex") };
     assert.equal((await send(context, "auth/register", {
-      ...credentials, name: `Commerce Test ${suffix}`, memberId: `COM-${suffix}`, contact: "09171234567",
+      ...credentials, name: `Commerce Test ${suffix} 李`, memberId: `COM-${suffix}`, contact: "09171234567",
     })).status(), 201);
     const accounts = await read(admin, "admin/members");
     const account = accounts.find(({ email }) => email === credentials.email);
@@ -91,6 +93,9 @@ try {
   assert.equal(created.items[0].price, rice.price);
   assert.equal(created.items[0].quantity, 2);
   assert.equal(created.paymentMethod, "cod");
+  const receiptPath = `orders/${created.id}/receipt`;
+  assert.equal((await member.request.get(`/api/${receiptPath}`)).status(), 404);
+  assert.equal(await page.getByRole("button", { name: "View Receipt", exact: true }).count(), 0);
   assert.equal((await read(member, `products/${rice.id}`)).stock, rice.stock - 2);
 
   const replay = await checkout(secondSession, reviewed);
@@ -104,6 +109,8 @@ try {
   const orderCard = adminPage.getByRole("article").filter({ hasText: created.id.slice(0, 8).toUpperCase() });
   await orderCard.getByRole("button", { name: "View order", exact: true }).click();
   await orderCard.getByText(address, { exact: true }).waitFor();
+  const badgeColor = (badge) => badge.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const confirmedColor = await badgeColor(orderCard.getByText("Confirmed", { exact: true }));
   console.log("PASS checkout UI, durable checkout, replay, member history, and admin queue");
 
   const update = (context, id, data) => send(context, `admin/orders/${id}`, data, "PATCH");
@@ -113,23 +120,53 @@ try {
   })).status(), 409);
   assert.equal((await send(other, `orders/${created.id}/cancel`, undefined, "PATCH")).status(), 404);
   await orderCard.getByRole("button", { name: "Start processing" }).click();
-  await orderCard.getByText("Processing", { exact: true }).waitFor();
+  const processingColor = await badgeColor(orderCard.getByText("Processing", { exact: true }));
   assert.equal((await send(member, `orders/${created.id}/cancel`, undefined, "PATCH")).status(), 409);
   const tracking = "AMG-TEST-TRACK";
   await orderCard.getByRole("textbox", { name: "Tracking reference" }).fill(tracking);
   await orderCard.getByRole("button", { name: "Mark shipped" }).click();
-  await orderCard.getByText("Shipped", { exact: true }).waitFor();
+  const shippedColor = await badgeColor(orderCard.getByText("Shipped", { exact: true }));
   assert.equal((await update(admin, created.id, { status: "completed", expectedStatus: "shipped" })).status(), 400);
   assert.equal((await update(admin, created.id, { status: "cancelled", expectedStatus: "shipped" })).status(), 409);
   await orderCard.getByRole("checkbox", { name: "Order delivered and cash collected" }).check();
   await orderCard.getByRole("button", { name: "Complete delivery" }).click();
-  await orderCard.getByText("Completed", { exact: true }).waitFor();
+  const completedColor = await badgeColor(orderCard.getByText("Completed", { exact: true }));
+  assert.equal(new Set([confirmedColor, processingColor, shippedColor, completedColor]).size, 4);
   await page.reload();
   await page.getByText("View order details", { exact: true }).click();
   await page.getByText(tracking, { exact: true }).waitFor();
   await page.getByText("Cash collected on delivery.", { exact: true }).waitFor();
   assert.ok((await read(member, "orders"))[0].cashCollectedAt);
   console.log("PASS authorized COD fulfillment, shipment tracking, and recorded cash collection");
+
+  assert.equal((await other.request.get(`/api/${receiptPath}`)).status(), 404);
+  assert.equal((await guest.request.get(`/api/${receiptPath}`)).status(), 401);
+  assert.equal((await admin.request.get(`/api/${receiptPath}`)).status(), 403);
+  const originalReceipt = await read(member, receiptPath);
+  assert.equal(originalReceipt.totalCents, String(reviewed.totalCents));
+  assert.deepEqual(originalReceipt.items, [{
+    name: rice.name, quantity: 2, unitCents: String(Math.round(rice.price * 100)),
+    lineCents: String(reviewed.totalCents),
+  }]);
+  assert.equal(originalReceipt.refund, undefined);
+
+  async function checkPDF(orderPage, dialog, button, filenameSuffix, title) {
+    const pendingDownload = orderPage.waitForEvent("download");
+    await dialog.getByRole("button", { name: button, exact: true }).click();
+    const download = await pendingDownload;
+    assert.ok(download.suggestedFilename().endsWith(filenameSuffix));
+    const pdf = await PDFDocument.load(await readFile(await download.path()));
+    assert.equal(pdf.getPageCount(), 1);
+    assert.ok(pdf.getTitle()?.startsWith(title));
+  }
+
+  await page.getByRole("button", { name: "View Receipt", exact: true }).click();
+  const receiptDialog = page.getByRole("dialog", { name: "Payment receipt" });
+  await receiptDialog.getByText(rice.name, { exact: true }).waitFor();
+  await receiptDialog.getByText(originalReceipt.buyer, { exact: true }).waitFor();
+  await checkPDF(page, receiptDialog, "Download PDF", "-receipt.pdf", "Payment receipt");
+  await receiptDialog.getByRole("button", { name: "Close", exact: true }).click();
+  console.log("PASS owner-only payment receipt preview and PDF download");
 
   const returnStarted = Date.now();
   await page.getByRole("button", { name: "Request a return", exact: true }).click();
@@ -180,6 +217,15 @@ try {
   assert.deepEqual(afterRefund.items, created.items);
   assert.equal(afterRefund.returnCase.approvedAmountCents, String(reviewed.totalCents));
   assert.ok(!JSON.stringify(afterRefund).includes(refundReference));
+  const { refund, ...retainedReceipt } = await read(secondSession, receiptPath);
+  assert.deepEqual(retainedReceipt, originalReceipt);
+  assert.equal(refund.amountCents, String(reviewed.totalCents));
+  assert.equal(new Date(refund.paidAt).toISOString(), paidAt);
+  assert.equal(Object.keys(refund).length, 2);
+  await secondPage.getByRole("button", { name: "View Receipt", exact: true }).click();
+  const refundedDialog = secondPage.getByRole("dialog", { name: "Payment receipt" });
+  await checkPDF(secondPage, refundedDialog, "Download Refund Confirmation", "-refund-confirmation.pdf", "Refund confirmation");
+  await refundedDialog.getByRole("button", { name: "Close", exact: true }).click();
   assert.deepEqual(await read(other, "orders"), []);
   assert.equal((await read(member, `products/${rice.id}`)).stock, rice.stock - 2);
   console.log("PASS live COD return, approval, refund recording and correction, reconciliation, and member privacy");

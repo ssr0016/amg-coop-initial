@@ -9,7 +9,7 @@ import {
 } from "../lib/returns";
 import { useReturnMutation } from "./live-returns";
 import { orderCode } from "./shop";
-import { Empty } from "./shared";
+import { Empty, ReturnStatusBadge } from "./shared";
 
 const timestamp = (value: string) => new Date(value).toLocaleString(undefined, { timeZoneName: "short" });
 
@@ -64,7 +64,7 @@ export function AdminReturns({ members }: { members: User[] }) {
       <div>
         <h2>{orderCode(item.orderId)}</h2>
         <p>{members.find(({ id }) => id === item.memberId)?.name ?? item.memberId}</p>
-        <p className="muted text-sm">{returnStatusLabel[item.status]} · {timestamp(item.submittedAt)}</p>
+        <p className="muted text-sm"><ReturnStatusBadge value={item.status} /> · {timestamp(item.submittedAt)}</p>
       </div>
       <button className="button secondary" type="button" aria-expanded={selected === item.id}
         onClick={() => setSelected(selected === item.id ? undefined : item.id)}>
@@ -122,7 +122,7 @@ function ReturnCase({ id, refreshQueue, members }: { id: string; refreshQueue: (
     {detail && <>
       <h2>Return for {orderCode(detail.orderId)}</h2>
       <p>Order ID <span className="wrap-anywhere">{detail.orderId}</span></p>
-      <p><strong>{returnStatusLabel[detail.status]}</strong> · Order total {formatCentavos(detail.orderTotalCents)}</p>
+      <p><ReturnStatusBadge value={detail.status} /> · Order total {formatCentavos(detail.orderTotalCents)}</p>
       <p className="whitespace-pre-wrap wrap-anywhere">{detail.reason}</p>
       {detail.details && <p className="whitespace-pre-wrap wrap-anywhere">{detail.details}</p>}
       {detail.rejectionReason && <p className="whitespace-pre-wrap wrap-anywhere">Rejection reason: {detail.rejectionReason}</p>}

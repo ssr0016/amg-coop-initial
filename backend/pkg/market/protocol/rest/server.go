@@ -58,6 +58,7 @@ func NewServerWithReturnWindow(db *sql.DB, identity *identityrest.Server, return
 	mux.HandleFunc("PATCH /api/cart/{id}", identity.Require(accesscontrol.Shop, server.updateCart))
 	mux.HandleFunc("POST /api/checkout", identity.Require(accesscontrol.Shop, server.checkout))
 	mux.HandleFunc("GET /api/orders", identity.Require(accesscontrol.Shop, server.memberOrders))
+	mux.HandleFunc("GET /api/orders/{orderId}/receipt", identity.Require(accesscontrol.Shop, server.memberOrderReceipt))
 	mux.HandleFunc("GET /api/admin/orders", identity.Require(accesscontrol.ManageOrders, server.adminOrders))
 	mux.HandleFunc("PATCH /api/admin/orders/{id}", identity.Require(accesscontrol.ManageOrders, server.adminFulfillment))
 	mux.HandleFunc("PATCH /api/orders/{id}/cancel", identity.Require(accesscontrol.Shop, server.cancelMemberOrder))

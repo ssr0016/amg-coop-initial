@@ -1,6 +1,7 @@
 "use client";
 
 import { LiveReturn } from "./live-returns";
+import { ReceiptActions } from "./order-receipt";
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
@@ -15,6 +16,7 @@ import {
 } from "../lib/models";
 import { cancelOrder, cancelReturnRequest, completeOrder, requestReturn, submitPaymentReference } from "../lib/storage";
 import { errorMessage } from "../lib/api";
+import { orderCode } from "../lib/receipts";
 import { Empty, OrderResolution, OrderStatusBadges, PendingLabel, ProductThumbnail, Status, useAction, usePendingAction } from "./shared";
 
 const categoryIcons = {
@@ -244,7 +246,7 @@ export function OrderLines({ order }: { order: Order }) {
     <span>{item.name} × {item.quantity}</span><span>{money(orderTotal([item]))}</span>
   </li>)}</ul>;
 }
-export const orderCode = (id: string) => `AMG-${id.slice(0, 8).toUpperCase()}`;
+export { orderCode } from "../lib/receipts";
 export const orderDate = (date: string) => new Intl.DateTimeFormat("en-PH", { dateStyle: "medium", timeZone: "Asia/Manila" }).format(new Date(date));
 
 export function PaymentDetails({ settings, orderId, order }: { settings: Settings; orderId?: string; order?: Order }) {
@@ -376,6 +378,7 @@ export function History({ orders, instructions, cancelLiveOrder, refreshOrders }
         <div><h2>{orderCode(order.id)}</h2><time className="muted text-sm" dateTime={order.createdAt}>{orderDate(order.createdAt)}</time></div>
         <div className="row-actions order-card-actions">
           <OrderStatusBadges order={order} />
+          {order.status === "completed" && order.paymentMethod === "cod" && order.cashCollectedAt && <ReceiptActions orderId={order.id} />}
           {!order.address && canSubmitPaymentReference(order) && <Link className="button secondary" href={`${paymentDetailsPath}/${order.id}`}>View Payment Details</Link>}
           {order.status === "paid" && <button type="button" className="button" aria-haspopup="dialog"
             onClick={() => setConfirmation({ order, action: "receive" })}>Order Received</button>}
