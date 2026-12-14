@@ -55,6 +55,8 @@ export function LiveReturn({ order, refresh }: { order: Order; refresh: () => vo
       {result.rejectionReason && <p className="whitespace-pre-wrap wrap-anywhere">{result.rejectionReason}</p>}
       {result.approvalReason && <p className="whitespace-pre-wrap wrap-anywhere"><strong>Approval reason</strong> · {result.approvalReason}</p>}
       {result.approvedAmountCents && <p>Refund amount <strong>{formatCentavos(result.approvedAmountCents)}</strong></p>}
+      {result.hasSharedPaymentEvidence && <p><a className="text-link" href={`/api/orders/${encodeURIComponent(order.id)}/return/payment-evidence`}
+        target="_blank" rel="noreferrer">View shared payment proof</a></p>}
       {result.offeredAmountCents && <p>The replacement is out of stock. Accept the offered refund of <strong>{formatCentavos(result.offeredAmountCents)}</strong> to proceed.</p>}
       {result.status === "refund_offered" && <RefundOfferAction key={result.version} id={result.id} version={result.version}
         onSaved={() => { setNotice("Refund offer accepted."); refresh(); }}

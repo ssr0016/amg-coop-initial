@@ -185,9 +185,11 @@ CASE WHEN c.id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
     'rejectionReason',c.rejection_reason,'approvedAmountCents',f.approved_amount_cents::text,
     'items',`+returnItemsView+`, 'approvalReason',`+returnApprovalReasonView+`,
     'preferredResolution',c.preferred_resolution,'replacement',`+returnReplacementView+`,
-    'offeredAmountCents',`+returnRefundOfferView+`
+    'offeredAmountCents',`+returnRefundOfferView+`,
+    'hasSharedPaymentEvidence',CASE WHEN evidence.shared_type IS NOT NULL THEN true END
 )) END
 FROM orders o LEFT JOIN return_cases c ON c.order_id=o.id LEFT JOIN return_refunds f ON f.case_id=c.id
+LEFT JOIN return_payment_evidence evidence ON evidence.case_id=c.id
 WHERE o.account_id=$1 ORDER BY o.created_at DESC,o.id DESC`, true, account.ID)
 }
 

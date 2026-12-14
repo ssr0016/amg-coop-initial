@@ -52,6 +52,7 @@ export type MemberReturn = ResolutionDetails & {
   version: number;
   status: Exclude<ReturnStatus, "awaiting_reconciliation" | "reconciled"> | "paid";
   rejectionReason?: string; approvalReason?: string; approvedAmountCents?: string; items?: ReturnItem[];
+  hasSharedPaymentEvidence?: boolean;
 };
 
 export type ReturnReceipt = {
@@ -77,11 +78,13 @@ export type ReturnEvent = EventInfo & (
   | { action: "issue_replacement"; evidence: { method: ReplacementMethod; details?: string; items: { name: string; quantity: number }[] } }
   | { action: "confirm_replacement"; evidence: { note?: string } }
   | { action: "offer_refund" | "accept_refund_offer"; evidence: { amountCents: string } }
+  | { action: "attach_payment_evidence" | "share_payment_evidence"; evidence: Record<string, never> }
 );
 
 export type ReturnDetail = ReturnQueueItem & ResolutionDetails & {
   reason: string; details?: string; rejectionReason?: string; approvalReason?: string; orderTotalCents: string; items?: ReturnItem[];
   refund?: Partial<PaymentDetails> & { approvedAmountCents: string; paidAmountCents?: string; reconciledAt?: string };
+  hasPaymentEvidence?: boolean; hasSharedPaymentEvidence?: boolean;
   events: ReturnEvent[]; nextBeforeEvent: string | null;
 };
 
@@ -91,6 +94,8 @@ export type ReturnAction =
   | { path: "payment/correct"; body: PaymentDetails & { reason: string } }
   | { path: "reconciliation"; body: { amountCents: string; reference: string } }
   | { path: "replacement"; body: ReplacementIssue }
+  | { path: "payment-evidence/original"; body: { photo: string } }
+  | { path: "payment-evidence/shared"; body: { photo: string; redactionConfirmed: true } }
   | { path: "refund-offer"; body: Record<string, never> };
 
 export function formatCentavos(value: string) {

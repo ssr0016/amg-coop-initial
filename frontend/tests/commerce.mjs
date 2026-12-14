@@ -247,10 +247,50 @@ try {
   await returnDetail.getByLabel("Receipt or transaction reference", { exact: true }).fill(correctedReference);
   await returnDetail.getByRole("button", { name: "Confirm reconciliation", exact: true }).click();
   await returnDetail.getByRole("region", { name: "Return audit history" }).getByText("Refund reconciled", { exact: true }).waitFor();
+
+  const evidence = returnDetail.getByRole("region", { name: "Refund payment evidence" });
+  const originalProof = {
+    name: "private-proof.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4ZmQEAANMAUurkF3nAAAAAElFTkSuQmCC", "base64"),
+  };
+  const attachProof = evidence.getByRole("form", { name: "Attach private original" });
+  await attachProof.getByLabel(/Private original/).setInputFiles(originalProof);
+  await attachProof.getByRole("button", { name: "Attach private original", exact: true }).click();
+  const originalLink = evidence.getByRole("link", { name: "View private original", exact: true });
+  await originalLink.waitFor();
+  const originalEvidencePath = await originalLink.getAttribute("href");
+  assert.deepEqual(await (await admin.request.get(originalEvidencePath)).body(), originalProof.buffer);
+  assert.equal((await secondSession.request.get(originalEvidencePath)).status(), 403);
+  const sharedEvidencePath = `/api/orders/${created.id}/return/payment-evidence`;
+  assert.equal((await secondSession.request.get(sharedEvidencePath)).status(), 404);
+
+  const shareProof = evidence.getByRole("form", { name: "Share redacted copy" });
+  await shareProof.getByLabel(/Redacted copy/).setInputFiles(originalProof);
+  await shareProof.getByRole("checkbox").check();
+  await shareProof.getByRole("button", { name: "Share redacted copy", exact: true }).click();
+  await shareProof.getByRole("alert").getByText("Attach the private original first, then choose a separate redacted copy.").waitFor();
+  assert.equal((await secondSession.request.get(sharedEvidencePath)).status(), 404);
+  await shareProof.getByLabel(/Redacted copy/).setInputFiles({
+    name: "redacted-proof.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC", "base64"),
+  });
+  await shareProof.getByRole("checkbox").check();
+  await shareProof.getByRole("button", { name: "Share redacted copy", exact: true }).click();
+  const sharedProofLink = evidence.getByRole("link", { name: "View shared redacted copy", exact: true });
+  await sharedProofLink.waitFor();
+  const staffCopy = await admin.request.get(await sharedProofLink.getAttribute("href"));
+  const memberCopy = await secondSession.request.get(sharedEvidencePath);
+  assert.equal(memberCopy.status(), 200);
+  assert.deepEqual(await memberCopy.body(), await staffCopy.body());
+  assert.notDeepEqual(await memberCopy.body(), originalProof.buffer);
+  assert.equal((await other.request.get(sharedEvidencePath)).status(), 404);
+  console.log("PASS staff-only payment proof and explicitly shared redacted member copy");
+
   await adminPage.getByLabel("Filter returns by status").selectOption("awaiting_reconciliation");
   await adminPage.getByText("No returns match this status.", { exact: true }).waitFor();
   await secondPage.reload();
   await secondPage.getByRole("region", { name: "Return status" }).getByText("Refund paid", { exact: true }).waitFor();
+  assert.equal(await secondPage.getByRole("link", { name: "View shared payment proof", exact: true }).getAttribute("href"), sharedEvidencePath);
   await secondPage.getByRole("region", { name: "Return status" }).getByText(approvalReason).waitFor();
   const [afterRefund] = await read(secondSession, "orders");
   assert.equal(afterRefund.status, "completed");
@@ -487,6 +527,8 @@ try {
   assert.equal((await update(admin, fallbackOrderID, { status: "processing", expectedStatus: "confirmed" })).status(), 204);
   assert.equal((await update(admin, fallbackOrderID, { status: "shipped", expectedStatus: "processing", trackingReference: "QA-FALLBACK" })).status(), 204);
   assert.equal((await update(admin, fallbackOrderID, { status: "completed", expectedStatus: "shipped", cashCollected: true })).status(), 204);
+  const fallbackReceiptPath = `orders/${fallbackOrderID}/receipt`;
+  const fallbackOriginalReceipt = await read(winner, fallbackReceiptPath);
   assert.equal((await send(winner, `orders/${fallbackOrderID}/return`, {
     requestId: crypto.randomUUID(), reason: "Item damaged", preferredResolution: "replacement",
     items: [{ productId: qaProduct.id, quantity: 1 }],
@@ -514,8 +556,32 @@ try {
   await adminPage.getByRole("button", { name: "View return", exact: true }).click();
   await returnDetail.getByRole("button", { name: "Record refund payment", exact: true }).waitFor();
   await returnDetail.getByText("Refund offer accepted", { exact: true }).waitFor();
+  const fallbackAmount = (Number(fallbackOriginalReceipt.totalCents) / 100).toFixed(2);
+  const fallbackReference = `${refundReference}-FALLBACK`;
+  const fallbackPaidAt = new Date().toISOString();
+  await returnDetail.getByLabel("Amount paid (PHP)", { exact: true }).fill(fallbackAmount);
+  await returnDetail.getByLabel("Payment method", { exact: true }).selectOption("cash");
+  await returnDetail.getByLabel("Receipt or transaction reference", { exact: true }).fill(fallbackReference);
+  await returnDetail.getByLabel("Payment date and time").fill(fallbackPaidAt);
+  await returnDetail.getByRole("button", { name: "Record refund payment", exact: true }).click();
+  await returnDetail.getByLabel("Payment action", { exact: true }).waitFor();
+  await returnDetail.getByLabel("Amount paid (PHP)", { exact: true }).fill(fallbackAmount);
+  await returnDetail.getByLabel("Receipt or transaction reference", { exact: true }).fill(fallbackReference);
+  await returnDetail.getByRole("button", { name: "Confirm reconciliation", exact: true }).click();
+  await returnDetail.getByRole("region", { name: "Return audit history" }).getByText("Refund reconciled", { exact: true }).waitFor();
+
+  await shopper.reload();
+  await fallbackOrder.getByText("Refund paid", { exact: true }).waitFor();
+  const { refund: fallbackRefund, ...fallbackRetainedReceipt } = await read(winner, fallbackReceiptPath);
+  assert.deepEqual(fallbackRetainedReceipt, fallbackOriginalReceipt);
+  assert.equal(fallbackRefund.amountCents, fallbackOriginalReceipt.totalCents);
+  assert.equal(new Date(fallbackRefund.paidAt).toISOString(), fallbackPaidAt);
+  await fallbackOrder.getByRole("button", { name: "View Receipt", exact: true }).click();
+  const fallbackReceiptDialog = shopper.getByRole("dialog", { name: "Payment receipt" });
+  await checkPDF(shopper, fallbackReceiptDialog, "Download PDF", "-receipt.pdf", "Payment receipt");
+  await checkPDF(shopper, fallbackReceiptDialog, "Download Refund Confirmation", "-refund-confirmation.pdf", "Refund confirmation");
   assert.equal((await read(winner, `products/${qaProduct.id}`)).stock, 0);
-  console.log("PASS out-of-stock refund offer, member acceptance, and staff payment availability");
+  console.log("PASS out-of-stock refund offer through member acceptance, reconciliation, and both receipt downloads");
 } finally {
   await browser.close();
 }

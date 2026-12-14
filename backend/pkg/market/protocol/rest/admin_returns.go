@@ -31,6 +31,7 @@ func (p *returnPayment) normalize() bool {
 
 type returnAction struct {
 	name, current, next, rejection string
+	alternateCurrent               string
 	resolution                     string
 	memberOnly                     bool
 	write                          func(context.Context, *sql.Tx, returnReceipt, lockedReturnOrder) (any, error)
@@ -92,11 +93,14 @@ WHERE c.id=$1 AND (NOT $2::boolean OR o.account_id=$3)`, caseID, action.memberOn
 		internal(w, err)
 		return
 	}
-	if version != input.ExpectedVersion || status != action.current || (action.resolution != "" && action.resolution != resolution) {
+	if version != input.ExpectedVersion || (status != action.current && status != action.alternateCurrent) || (action.resolution != "" && action.resolution != resolution) {
 		problem(w, http.StatusConflict, "This return changed or the action is unavailable. Review the latest case.")
 		return
 	}
-	receipt.Status, receipt.Version = action.next, version+1
+	receipt.Status, receipt.Version = status, version+1
+	if action.next != "" {
+		receipt.Status = action.next
+	}
 	receipt.OccurredAt = time.Now().UTC().Truncate(time.Microsecond)
 	evidence, err := action.write(ctx, tx, receipt, order)
 	var conflict returnConflict
@@ -247,6 +251,10 @@ func (s *Server) correctReturnPayment(w http.ResponseWriter, r *http.Request, ac
 			}
 			_, err = tx.ExecContext(ctx, "UPDATE return_refunds SET method=$2,reference=$3,paid_at=$4 WHERE case_id=$1",
 				receipt.CaseID, input.Method, input.Reference, input.PaidAt)
+			if err != nil {
+				return nil, err
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE return_payment_evidence SET shared_type=NULL,shared_photo=NULL WHERE case_id=$1 AND shared_photo IS NOT NULL`, receipt.CaseID)
 			return map[string]any{"reason": input.Reason, "before": previous, "after": input.returnPayment}, err
 		},
 	})

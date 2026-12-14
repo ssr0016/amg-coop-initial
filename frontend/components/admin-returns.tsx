@@ -10,6 +10,7 @@ import {
 import { useReturnMutation } from "../lib/use-return-mutation";
 import { ReturnItems } from "./live-returns";
 import { RefundOfferAction, ReplacementAction, ReplacementDetails } from "./return-replacement";
+import { ReturnPaymentEvidence } from "./return-payment-evidence";
 import { ReturnThread } from "./return-thread";
 import { orderCode } from "./shop";
 import { Empty, ReturnStatusBadge } from "./shared";
@@ -140,9 +141,10 @@ function ReturnCase({ id, refreshQueue, members }: { id: string; refreshQueue: (
           <p className="wrap-anywhere">{paymentLabel({ method: detail.refund.method, reference: detail.refund.reference, paidAt: detail.refund.paidAt })}</p>}
         {detail.refund.reconciledAt && <p>Reconciled {timestamp(detail.refund.reconciledAt)}</p>}
       </section>}
+      {detail.refund?.paidAt && <ReturnPaymentEvidence key={`payment-evidence-${detail.version}`} detail={detail} disabled={loading || Boolean(error)} reload={reload} />}
       {detail.replacement && <ReplacementDetails replacement={detail.replacement} />}
       <ReturnThread key={detail.id} id={detail.id} staff />
-      {!error && <CaseAction key={detail.version} detail={detail} loading={loading} reload={reload} />}
+      {!error && <CaseAction key={`case-action-${detail.version}`} detail={detail} loading={loading} reload={reload} />}
       {!error && detail.status === "awaiting_replacement" && <ReplacementAction id={detail.id} version={detail.version} staff disabled={loading}
         onSaved={() => reload("Replacement issued.")} onConflict={reload} />}
       {!error && detail.status === "awaiting_replacement" && <RefundOfferAction key={detail.version} id={detail.id} version={detail.version} staff disabled={loading}
@@ -178,6 +180,8 @@ function auditLabel(event: ReturnEvent) {
     case "confirm_replacement": return "Replacement receipt confirmed";
     case "offer_refund": return "Refund offered";
     case "accept_refund_offer": return "Refund offer accepted";
+    case "attach_payment_evidence": return "Private payment proof attached";
+    case "share_payment_evidence": return "Redacted payment proof shared";
   }
 }
 
@@ -206,6 +210,8 @@ function auditEvidence(event: ReturnEvent) {
     case "confirm_replacement": return event.evidence.note ?? "";
     case "offer_refund":
     case "accept_refund_offer": return formatCentavos(event.evidence.amountCents);
+    case "attach_payment_evidence":
+    case "share_payment_evidence": return "";
   }
 }
 
