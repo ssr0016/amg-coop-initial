@@ -31,12 +31,16 @@ func (p *returnPayment) normalize() bool {
 
 type returnAction struct {
 	name, current, next, rejection string
+	resolution                     string
+	memberOnly                     bool
 	write                          func(context.Context, *sql.Tx, returnReceipt, lockedReturnOrder) (any, error)
 }
 
 type returnConflict string
+type returnInvalidInput string
 
-func (e returnConflict) Error() string { return string(e) }
+func (e returnConflict) Error() string     { return string(e) }
+func (e returnInvalidInput) Error() string { return string(e) }
 
 func (s *Server) applyReturnAction(w http.ResponseWriter, r *http.Request, actor user.User, input returnActionInput, body any, action returnAction) {
 	caseID := r.PathValue("caseId")
@@ -61,7 +65,10 @@ func (s *Server) applyReturnAction(w http.ResponseWriter, r *http.Request, actor
 	}
 	defer tx.Rollback()
 	receipt := returnReceipt{Action: action.name}
-	err = tx.QueryRowContext(ctx, "SELECT id,order_id FROM return_cases WHERE id=$1", caseID).Scan(&receipt.CaseID, &receipt.OrderID)
+	err = tx.QueryRowContext(ctx, `
+SELECT c.id,c.order_id FROM return_cases c JOIN orders o ON o.id=c.order_id
+WHERE c.id=$1 AND (NOT $2::boolean OR o.account_id=$3)`, caseID, action.memberOnly, actor.ID).
+		Scan(&receipt.CaseID, &receipt.OrderID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		problem(w, http.StatusNotFound, "Return not found.")
@@ -78,13 +85,14 @@ func (s *Server) applyReturnAction(w http.ResponseWriter, r *http.Request, actor
 	if handleReturnReplay(w, ctx, tx, &receipt, actor.ID, input.RequestID, payload) {
 		return
 	}
-	var status string
+	var status, resolution string
 	var version int
-	if err = tx.QueryRowContext(ctx, "SELECT status,version FROM return_cases WHERE id=$1", receipt.CaseID).Scan(&status, &version); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT status,version,COALESCE(preferred_resolution,'refund') FROM return_cases WHERE id=$1", receipt.CaseID).
+		Scan(&status, &version, &resolution); err != nil {
 		internal(w, err)
 		return
 	}
-	if version != input.ExpectedVersion || status != action.current {
+	if version != input.ExpectedVersion || status != action.current || (action.resolution != "" && action.resolution != resolution) {
 		problem(w, http.StatusConflict, "This return changed or the action is unavailable. Review the latest case.")
 		return
 	}
@@ -92,7 +100,11 @@ func (s *Server) applyReturnAction(w http.ResponseWriter, r *http.Request, actor
 	receipt.OccurredAt = time.Now().UTC().Truncate(time.Microsecond)
 	evidence, err := action.write(ctx, tx, receipt, order)
 	var conflict returnConflict
+	var invalid returnInvalidInput
 	switch {
+	case errors.As(err, &invalid):
+		problem(w, http.StatusBadRequest, invalid.Error())
+		return
 	case errors.As(err, &conflict):
 		problem(w, http.StatusConflict, conflict.Error())
 		return
@@ -112,24 +124,50 @@ func (s *Server) applyReturnAction(w http.ResponseWriter, r *http.Request, actor
 func (s *Server) decideReturn(w http.ResponseWriter, r *http.Request, actor user.User) {
 	var input struct {
 		returnActionInput
-		Decision        string `json:"decision"`
-		ReceivedReturn  bool   `json:"receivedReturn"`
-		RejectionReason string `json:"rejectionReason"`
+		Decision        string               `json:"decision"`
+		ReceivedReturn  bool                 `json:"receivedReturn"`
+		RejectionReason string               `json:"rejectionReason"`
+		ApprovedItems   []returnItemQuantity `json:"approvedItems,omitempty"`
+		ApprovalReason  string               `json:"approvalReason,omitempty"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
 	input.RequestID = strings.ToLower(input.RequestID)
 	input.RejectionReason = strings.TrimSpace(input.RejectionReason)
+	input.ApprovalReason = strings.TrimSpace(input.ApprovalReason)
+	if !validReturnText(input.ApprovalReason, 0, 1000) {
+		problem(w, http.StatusBadRequest, "The approval reason may contain up to 1,000 characters.")
+		return
+	}
+	if !normalizeReturnItems(input.ApprovedItems) {
+		problem(w, http.StatusBadRequest, "Select at least one distinct approved item with a positive quantity.")
+		return
+	}
 	action := returnAction{current: returnPending}
 	switch {
-	case input.Decision == "approve" && input.ReceivedReturn && input.RejectionReason == "":
-		action.name, action.next = "approve", awaitingPayment
-		action.write = func(ctx context.Context, tx *sql.Tx, receipt returnReceipt, order lockedReturnOrder) (any, error) {
-			_, err := tx.ExecContext(ctx, "INSERT INTO return_refunds (case_id,approved_amount_cents) VALUES ($1,$2)", receipt.CaseID, order.Amount)
-			return map[string]any{"receivedReturn": true, "approvedAmountCents": strconv.FormatInt(order.Amount, 10)}, err
+	case (input.Decision == "approve" || input.Decision == "approve_replacement") && input.ReceivedReturn && input.RejectionReason == "":
+		action.name, action.next, action.resolution = "approve", awaitingPayment, "refund"
+		replacing := input.Decision == "approve_replacement"
+		if replacing {
+			action.name, action.next, action.resolution = "approve_replacement", awaitingReplacement, "replacement"
 		}
-	case input.Decision == "reject" && !input.ReceivedReturn && validReturnText(input.RejectionReason, 1, 1000):
+		action.write = func(ctx context.Context, tx *sql.Tx, receipt returnReceipt, order lockedReturnOrder) (any, error) {
+			amount, err := approveReturnItems(ctx, tx, receipt, order, input.ApprovedItems, input.ApprovalReason)
+			if err != nil {
+				return nil, err
+			}
+			evidence := map[string]any{"receivedReturn": true}
+			if !replacing {
+				_, err = tx.ExecContext(ctx, "INSERT INTO return_refunds (case_id,approved_amount_cents) VALUES ($1,$2)", receipt.CaseID, amount)
+				evidence["approvedAmountCents"] = strconv.FormatInt(amount, 10)
+			}
+			if input.ApprovalReason != "" {
+				evidence["approvalReason"] = input.ApprovalReason
+			}
+			return evidence, err
+		}
+	case input.Decision == "reject" && !input.ReceivedReturn && input.ApprovedItems == nil && input.ApprovalReason == "" && validReturnText(input.RejectionReason, 1, 1000):
 		action.name, action.next, action.rejection = "reject", returnRejected, input.RejectionReason
 		action.write = func(context.Context, *sql.Tx, returnReceipt, lockedReturnOrder) (any, error) {
 			return map[string]string{"rejectionReason": input.RejectionReason}, nil
@@ -163,13 +201,17 @@ func (s *Server) recordReturnPayment(w http.ResponseWriter, r *http.Request, act
 	}
 	s.applyReturnAction(w, r, actor, input.returnActionInput, input, returnAction{
 		name: "record_payment", current: awaitingPayment, next: awaitingReconciliation,
-		write: func(ctx context.Context, tx *sql.Tx, receipt returnReceipt, order lockedReturnOrder) (any, error) {
-			if order.Amount != amount {
+		write: func(ctx context.Context, tx *sql.Tx, receipt returnReceipt, _ lockedReturnOrder) (any, error) {
+			result, err := tx.ExecContext(ctx, `
+UPDATE return_refunds SET paid_amount_cents=$2,method=$3,reference=$4,paid_at=$5
+WHERE case_id=$1 AND approved_amount_cents=$2`, receipt.CaseID, amount, input.Method, input.Reference, input.PaidAt)
+			if err != nil {
+				return nil, err
+			}
+			rows, err := result.RowsAffected()
+			if err == nil && rows == 0 {
 				return nil, returnConflict("The payment amount must match the approved refund.")
 			}
-			_, err := tx.ExecContext(ctx, `
-UPDATE return_refunds SET paid_amount_cents=$2,method=$3,reference=$4,paid_at=$5 WHERE case_id=$1`,
-				receipt.CaseID, amount, input.Method, input.Reference, input.PaidAt)
 			return map[string]any{"amountCents": input.AmountCents, "payment": input.returnPayment}, err
 		},
 	})

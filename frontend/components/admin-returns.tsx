@@ -4,10 +4,13 @@ import { useEffect, useState, type FormEvent } from "react";
 import { api, errorMessage } from "../lib/api";
 import type { User } from "../lib/models";
 import {
-  formatCentavos, parsePesoAmount, returnStatuses, returnStatusLabel,
+  formatCentavos, parsePesoAmount, replacementMethodLabel, returnResolutionLabel, returnStatuses, returnStatusLabel,
   type PaymentDetails, type ReturnAction, type ReturnDetail, type ReturnEvent, type ReturnQueue, type ReturnStatus,
 } from "../lib/returns";
-import { useReturnMutation } from "./live-returns";
+import { useReturnMutation } from "../lib/use-return-mutation";
+import { ReturnItems } from "./live-returns";
+import { RefundOfferAction, ReplacementAction, ReplacementDetails } from "./return-replacement";
+import { ReturnThread } from "./return-thread";
 import { orderCode } from "./shop";
 import { Empty, ReturnStatusBadge } from "./shared";
 
@@ -123,9 +126,13 @@ function ReturnCase({ id, refreshQueue, members }: { id: string; refreshQueue: (
       <h2>Return for {orderCode(detail.orderId)}</h2>
       <p>Order ID <span className="wrap-anywhere">{detail.orderId}</span></p>
       <p><ReturnStatusBadge value={detail.status} /> · Order total {formatCentavos(detail.orderTotalCents)}</p>
+      {detail.items && <ReturnItems items={detail.items} />}
+      {detail.items && <p>Preferred resolution · {returnResolutionLabel[detail.preferredResolution ?? "refund"]}</p>}
       <p className="whitespace-pre-wrap wrap-anywhere">{detail.reason}</p>
       {detail.details && <p className="whitespace-pre-wrap wrap-anywhere">{detail.details}</p>}
       {detail.rejectionReason && <p className="whitespace-pre-wrap wrap-anywhere">Rejection reason: {detail.rejectionReason}</p>}
+      {detail.approvalReason && <p className="whitespace-pre-wrap wrap-anywhere"><strong>Approval reason</strong> · {detail.approvalReason}</p>}
+      {detail.offeredAmountCents && <p>Offered refund <strong>{formatCentavos(detail.offeredAmountCents)}</strong> · Awaiting member acceptance</p>}
       {detail.refund && <section className="callout stack" aria-label="Refund record">
         <p>Approved refund <strong>{formatCentavos(detail.refund.approvedAmountCents)}</strong></p>
         {detail.refund.paidAmountCents && <p>Paid amount {formatCentavos(detail.refund.paidAmountCents)}</p>}
@@ -133,7 +140,13 @@ function ReturnCase({ id, refreshQueue, members }: { id: string; refreshQueue: (
           <p className="wrap-anywhere">{paymentLabel({ method: detail.refund.method, reference: detail.refund.reference, paidAt: detail.refund.paidAt })}</p>}
         {detail.refund.reconciledAt && <p>Reconciled {timestamp(detail.refund.reconciledAt)}</p>}
       </section>}
+      {detail.replacement && <ReplacementDetails replacement={detail.replacement} />}
+      <ReturnThread key={detail.id} id={detail.id} staff />
       {!error && <CaseAction key={detail.version} detail={detail} loading={loading} reload={reload} />}
+      {!error && detail.status === "awaiting_replacement" && <ReplacementAction id={detail.id} version={detail.version} staff disabled={loading}
+        onSaved={() => reload("Replacement issued.")} onConflict={reload} />}
+      {!error && detail.status === "awaiting_replacement" && <RefundOfferAction key={detail.version} id={detail.id} version={detail.version} staff disabled={loading}
+        onSaved={() => reload("Refund offered to the member.")} onConflict={reload} />}
       <section className="stack" aria-label="Return audit history">
         <h3>Audit history</h3>
         <ol className="stack">
@@ -160,6 +173,11 @@ function auditLabel(event: ReturnEvent) {
     case "record_payment": return "Refund payment recorded";
     case "correct_payment": return "Payment details corrected";
     case "reconcile": return "Refund reconciled";
+    case "approve_replacement": return "Replacement approved";
+    case "issue_replacement": return "Replacement issued";
+    case "confirm_replacement": return "Replacement receipt confirmed";
+    case "offer_refund": return "Refund offered";
+    case "accept_refund_offer": return "Refund offer accepted";
   }
 }
 
@@ -170,11 +188,24 @@ function paymentLabel(payment: PaymentDetails) {
 function auditEvidence(event: ReturnEvent) {
   switch (event.action) {
     case "submit": return event.evidence.reason;
-    case "approve": return `Return received · ${formatCentavos(event.evidence.approvedAmountCents)}`;
+    case "approve": {
+      const { approvedAmountCents, approvalReason } = event.evidence;
+      const summary = `Return received · ${formatCentavos(approvedAmountCents)}`;
+      return approvalReason ? `${summary}\n${approvalReason}` : summary;
+    }
     case "reject": return event.evidence.rejectionReason;
     case "record_payment": return `${formatCentavos(event.evidence.amountCents)} · ${paymentLabel(event.evidence.payment)}`;
     case "correct_payment": return `${event.evidence.reason}\nPrevious: ${paymentLabel(event.evidence.before)}\nCorrected: ${paymentLabel(event.evidence.after)}`;
     case "reconcile": return `${formatCentavos(event.evidence.amountCents)} · ${event.evidence.reference}`;
+    case "approve_replacement": return event.evidence.approvalReason ?? "Return received.";
+    case "issue_replacement": {
+      const { method, details, items } = event.evidence;
+      return [replacementMethodLabel[method], details, ...items.map((item) => `${item.quantity} × ${item.name}`)]
+        .filter(Boolean).join("\n");
+    }
+    case "confirm_replacement": return event.evidence.note ?? "";
+    case "offer_refund":
+    case "accept_refund_offer": return formatCentavos(event.evidence.amountCents);
   }
 }
 
@@ -189,6 +220,7 @@ const actionLabels = {
 function CaseAction({ detail, loading, reload }: { detail: ReturnDetail; loading: boolean; reload: (message: string) => void }) {
   const [decision, setDecision] = useState<"approve" | "reject">("approve");
   const [review, setReview] = useState<"reconcile" | "correct">("reconcile");
+  const replacing = detail.preferredResolution === "replacement";
   const mode = detail.status === "pending" ? decision :
     detail.status === "awaiting_payment" ? "record" :
       detail.status === "awaiting_reconciliation" ? review : undefined;
@@ -206,7 +238,15 @@ function CaseAction({ detail, loading, reload }: { detail: ReturnDetail; loading
     const field = (name: string) => String(values.get(name) ?? "").trim();
     if (mode === "approve") {
       if (!values.has("received")) { setError("Confirm that the returned items were received."); return; }
-      void submit({ path: "decision", body: { decision: "approve", receivedReturn: true } });
+      const approvedItems = detail.items?.map(({ productId }) => ({ productId, quantity: Number(field(`approve-${productId}`)) }))
+        .filter(({ quantity }) => quantity > 0);
+      if (approvedItems?.length === 0) { setError("Approve at least one returned item or reject the case."); return; }
+      const approvalReason = field("approvalReason");
+      const partial = detail.items?.some(({ productId, requestedQuantity }) => Number(field(`approve-${productId}`)) < requestedQuantity);
+      if (partial && !approvalReason) { setError("Explain to the member why some requested items were not approved."); return; }
+      void submit({ path: "decision", body: {
+        decision: replacing ? "approve_replacement" : "approve", receivedReturn: true, approvedItems, approvalReason,
+      } });
       return;
     }
     if (mode === "reject") {
@@ -242,7 +282,7 @@ function CaseAction({ detail, loading, reload }: { detail: ReturnDetail; loading
     {detail.status === "pending" && <div className="field">
       <label htmlFor="return-decision">Return decision</label>
       <select id="return-decision" value={decision} disabled={disabled} onChange={(event) => { setError(""); setDecision(event.target.value as typeof decision); }}>
-        <option value="approve">Approve</option><option value="reject">Reject</option>
+        <option value="approve">{replacing ? "Approve replacement" : "Approve"}</option><option value="reject">Reject</option>
       </select>
     </div>}
     {detail.status === "awaiting_reconciliation" && <div className="field">
@@ -252,7 +292,15 @@ function CaseAction({ detail, loading, reload }: { detail: ReturnDetail; loading
       </select>
     </div>}
     <fieldset className="stack" disabled={disabled} key={mode}>
+      {mode === "approve" && detail.items?.map((item) => <label className="field" key={item.productId}>
+        Approved quantity for {item.name} (up to {item.requestedQuantity})
+        <input type="number" name={`approve-${item.productId}`} min={0} max={item.requestedQuantity} step={1} defaultValue={item.requestedQuantity} required />
+      </label>)}
       {mode === "approve" && <label><input type="checkbox" name="received" required /> Returned items physically received</label>}
+      {mode === "approve" && detail.items && <label className="field">Approval reason (required for partial approval)
+        <textarea name="approvalReason" maxLength={1000} rows={3} />
+        <span className="muted text-sm">The member can read this reason in My Orders.</span>
+      </label>}
       {(mode === "reject" || mode === "correct") && <label className="field">{mode === "reject" ? "Reason for rejection" : "Reason for correction"}
         <textarea name="reason" maxLength={1000} rows={3} required />
       </label>}
@@ -276,6 +324,8 @@ function CaseAction({ detail, loading, reload }: { detail: ReturnDetail; loading
       </div>}
     </fieldset>
     {error && <p className="callout" role="alert">{error}</p>}
-    <div><button className="button" disabled={loading || saving}>{saving ? "Saving…" : retry ? "Retry action" : actionLabels[mode]}</button></div>
+    <div><button className="button" disabled={loading || saving}>
+      {saving ? "Saving…" : retry ? "Retry action" : mode === "approve" && replacing ? "Approve replacement" : actionLabels[mode]}
+    </button></div>
   </form>;
 }

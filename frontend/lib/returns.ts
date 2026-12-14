@@ -1,7 +1,36 @@
-export const returnStatuses = ["pending", "rejected", "awaiting_payment", "awaiting_reconciliation", "reconciled"] as const;
+export const returnStatuses = [
+  "pending", "rejected", "awaiting_payment", "awaiting_reconciliation", "reconciled",
+  "awaiting_replacement", "replacement_issued", "replacement_received", "refund_offered",
+] as const;
 
 export type ReturnStatus = typeof returnStatuses[number];
 export type PaymentMethod = "cash" | "transfer";
+export type ReturnItemQuantity = { productId: string; quantity: number };
+export type ReturnItem = {
+  productId: string;
+  name: string;
+  unitCents: string;
+  requestedQuantity: number;
+  approvedQuantity?: number;
+};
+export type ReturnResolution = "refund" | "replacement";
+export const returnResolutionLabel: Record<ReturnResolution, string> = { refund: "Refund", replacement: "Replacement" };
+export type ReturnSubmission = {
+  reason: string; details: string; items: ReturnItemQuantity[]; preferredResolution: ReturnResolution; photo?: string;
+};
+export type ReplacementMethod = "delivery" | "pickup";
+export const replacementMethodLabel: Record<ReplacementMethod, string> = { delivery: "Delivery", pickup: "Pickup" };
+export type ReplacementIssue = { method: ReplacementMethod; details: string; photo?: string };
+export type ReplacementConfirmation = { received: true; note: string; photo?: string };
+export type Replacement = { method: ReplacementMethod; details?: string; issuedAt: string; receivedAt?: string; note?: string };
+
+export type ReturnMessageKind = "message" | "pickup" | "drop_off";
+export type ReturnMessageInput = { body: string; kind: ReturnMessageKind; photo?: string };
+export type ReturnMessage = {
+  id: string; sender: string; senderRole: "member" | "staff"; kind: ReturnMessageKind;
+  body: string; hasPhoto: boolean; sentAt: string;
+};
+export type ReturnMessages = { messages: ReturnMessage[]; nextBefore: string | null };
 
 export const returnStatusLabel: Record<ReturnStatus | "paid", string> = {
   pending: "Return pending",
@@ -9,13 +38,20 @@ export const returnStatusLabel: Record<ReturnStatus | "paid", string> = {
   awaiting_payment: "Refund awaiting payment",
   awaiting_reconciliation: "Awaiting reconciliation",
   reconciled: "Refund reconciled",
+  awaiting_replacement: "Replacement approved",
+  replacement_issued: "Replacement issued",
+  replacement_received: "Replacement received",
+  refund_offered: "Refund offered",
   paid: "Refund paid",
 };
 
-export type MemberReturn = {
+type ResolutionDetails = { preferredResolution?: ReturnResolution; replacement?: Replacement; offeredAmountCents?: string };
+
+export type MemberReturn = ResolutionDetails & {
   id: string; reason: string; details?: string; submittedAt: string;
-  status: "pending" | "rejected" | "awaiting_payment" | "paid";
-  rejectionReason?: string; approvedAmountCents?: string;
+  version: number;
+  status: Exclude<ReturnStatus, "awaiting_reconciliation" | "reconciled"> | "paid";
+  rejectionReason?: string; approvalReason?: string; approvedAmountCents?: string; items?: ReturnItem[];
 };
 
 export type ReturnReceipt = {
@@ -32,24 +68,30 @@ export type PaymentDetails = { method: PaymentMethod; reference: string; paidAt:
 type EventInfo = { version: number; actorId: string; status: ReturnStatus; occurredAt: string };
 export type ReturnEvent = EventInfo & (
   | { action: "submit"; evidence: { reason: string } }
-  | { action: "approve"; evidence: { receivedReturn: boolean; approvedAmountCents: string } }
+  | { action: "approve"; evidence: { receivedReturn: boolean; approvedAmountCents: string; approvalReason?: string } }
   | { action: "reject"; evidence: { rejectionReason: string } }
   | { action: "record_payment"; evidence: { amountCents: string; payment: PaymentDetails } }
   | { action: "correct_payment"; evidence: { reason: string; before: PaymentDetails; after: PaymentDetails } }
   | { action: "reconcile"; evidence: { amountCents: string; reference: string } }
+  | { action: "approve_replacement"; evidence: { approvalReason?: string } }
+  | { action: "issue_replacement"; evidence: { method: ReplacementMethod; details?: string; items: { name: string; quantity: number }[] } }
+  | { action: "confirm_replacement"; evidence: { note?: string } }
+  | { action: "offer_refund" | "accept_refund_offer"; evidence: { amountCents: string } }
 );
 
-export type ReturnDetail = ReturnQueueItem & {
-  reason: string; details?: string; rejectionReason?: string; orderTotalCents: string;
+export type ReturnDetail = ReturnQueueItem & ResolutionDetails & {
+  reason: string; details?: string; rejectionReason?: string; approvalReason?: string; orderTotalCents: string; items?: ReturnItem[];
   refund?: Partial<PaymentDetails> & { approvedAmountCents: string; paidAmountCents?: string; reconciledAt?: string };
   events: ReturnEvent[]; nextBeforeEvent: string | null;
 };
 
 export type ReturnAction =
-  | { path: "decision"; body: { decision: "approve"; receivedReturn: true } | { decision: "reject"; rejectionReason: string } }
+  | { path: "decision"; body: { decision: "approve" | "approve_replacement"; receivedReturn: true; approvedItems?: ReturnItemQuantity[]; approvalReason?: string } | { decision: "reject"; rejectionReason: string } }
   | { path: "payment"; body: PaymentDetails & { amountCents: string } }
   | { path: "payment/correct"; body: PaymentDetails & { reason: string } }
-  | { path: "reconciliation"; body: { amountCents: string; reference: string } };
+  | { path: "reconciliation"; body: { amountCents: string; reference: string } }
+  | { path: "replacement"; body: ReplacementIssue }
+  | { path: "refund-offer"; body: Record<string, never> };
 
 export function formatCentavos(value: string) {
   const cents = value.padStart(3, "0");

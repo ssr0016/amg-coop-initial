@@ -69,6 +69,21 @@ func NewServerWithReturnWindow(db *sql.DB, identity *identityrest.Server, return
 	mux.HandleFunc("POST /api/admin/returns/{caseId}/payment", identity.Require(accesscontrol.ManageOrders, server.recordReturnPayment))
 	mux.HandleFunc("POST /api/admin/returns/{caseId}/payment/correct", identity.Require(accesscontrol.ManageOrders, server.correctReturnPayment))
 	mux.HandleFunc("POST /api/admin/returns/{caseId}/reconciliation", identity.Require(accesscontrol.ManageOrders, server.reconcileReturn))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/replacement", identity.Require(accesscontrol.ManageOrders, server.issueReturnReplacement))
+	mux.HandleFunc("POST /api/returns/{caseId}/replacement/confirmation", identity.Require(accesscontrol.Shop, server.confirmReturnReplacement))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/refund-offer", identity.Require(accesscontrol.ManageOrders, server.offerReturnRefund))
+	mux.HandleFunc("POST /api/returns/{caseId}/refund-offer/acceptance", identity.Require(accesscontrol.Shop, server.acceptReturnRefund))
+	for _, route := range []struct {
+		path       string
+		permission string
+	}{
+		{"/api/orders/{orderId}/return/messages", accesscontrol.Shop},
+		{"/api/admin/returns/{caseId}/messages", accesscontrol.ManageOrders},
+	} {
+		mux.HandleFunc("GET "+route.path, identity.Require(route.permission, server.returnMessages))
+		mux.HandleFunc("POST "+route.path, identity.Require(route.permission, server.postReturnMessage))
+		mux.HandleFunc("GET "+route.path+"/{messageId}/photo", identity.Require(route.permission, server.returnMessagePhoto))
+	}
 	return identity.ProtectOrigin(mux)
 }
 
@@ -123,7 +138,11 @@ func (s *Server) product(w http.ResponseWriter, r *http.Request) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, value any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	return decodeWithLimit(w, r, value, 16<<10)
+}
+
+func decodeWithLimit(w http.ResponseWriter, r *http.Request, value any, limit int64) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil || decoder.Decode(new(any)) != io.EOF {
 		problem(w, 400, "Enter valid request details.")

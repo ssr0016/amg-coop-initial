@@ -61,7 +61,8 @@ func returnQuery(raw string, names ...string) (url.Values, bool) {
 
 func validReturnStatus(status string) bool {
 	switch status {
-	case "", returnPending, returnRejected, awaitingPayment, awaitingReconciliation, returnReconciled:
+	case "", returnPending, returnRejected, awaitingPayment, awaitingReconciliation, returnReconciled,
+		awaitingReplacement, replacementIssued, replacementReceived, refundOffered:
 		return true
 	default:
 		return false
@@ -153,23 +154,31 @@ func (s *Server) adminReturnDetail(w http.ResponseWriter, r *http.Request, _ use
 	defer tx.Rollback()
 	var result struct {
 		returnQueueItem
-		Reason          string            `json:"reason"`
-		Details         string            `json:"details,omitempty"`
-		RejectionReason *string           `json:"rejectionReason,omitempty"`
-		OrderTotal      string            `json:"orderTotalCents"`
-		Refund          *returnRefundView `json:"refund,omitempty"`
-		Events          []returnEventView `json:"events"`
-		Next            *string           `json:"nextBeforeEvent"`
+		Reason              string            `json:"reason"`
+		Details             string            `json:"details,omitempty"`
+		RejectionReason     *string           `json:"rejectionReason,omitempty"`
+		ApprovalReason      *string           `json:"approvalReason,omitempty"`
+		PreferredResolution *string           `json:"preferredResolution,omitempty"`
+		OfferedAmount       *string           `json:"offeredAmountCents,omitempty"`
+		OrderTotal          string            `json:"orderTotalCents"`
+		Items               json.RawMessage   `json:"items,omitempty"`
+		Replacement         json.RawMessage   `json:"replacement,omitempty"`
+		Refund              *returnRefundView `json:"refund,omitempty"`
+		Events              []returnEventView `json:"events"`
+		Next                *string           `json:"nextBeforeEvent"`
 	}
 	var amount *string
+	var items, replacement []byte
 	var refund returnRefundView
 	err = tx.QueryRowContext(ctx, `
 SELECT c.id,c.order_id,o.account_id,c.status,c.version,c.submitted_at,c.reason,c.details,c.rejection_reason,
-       o.total_cents::text,f.approved_amount_cents::text,f.paid_amount_cents::text,f.method,f.reference,f.paid_at,f.reconciled_at
+       o.total_cents::text,f.approved_amount_cents::text,f.paid_amount_cents::text,f.method,f.reference,f.paid_at,f.reconciled_at,
+       `+returnItemsView+`,`+returnApprovalReasonView+`,c.preferred_resolution,`+returnReplacementView+`,`+returnRefundOfferView+`
 FROM return_cases c JOIN orders o ON o.id=c.order_id LEFT JOIN return_refunds f ON f.case_id=c.id WHERE c.id=$1`, id).
 		Scan(&result.ID, &result.OrderID, &result.MemberID, &result.Status, &result.Version, &result.SubmittedAt,
 			&result.Reason, &result.Details, &result.RejectionReason, &result.OrderTotal, &amount,
-			&refund.PaidAmount, &refund.Method, &refund.Reference, &refund.PaidAt, &refund.ReconciledAt)
+			&refund.PaidAmount, &refund.Method, &refund.Reference, &refund.PaidAt, &refund.ReconciledAt,
+			&items, &result.ApprovalReason, &result.PreferredResolution, &replacement, &result.OfferedAmount)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		problem(w, http.StatusNotFound, "Return not found.")
@@ -178,6 +187,8 @@ FROM return_cases c JOIN orders o ON o.id=c.order_id LEFT JOIN return_refunds f 
 		internal(w, err)
 		return
 	}
+	result.Items = items
+	result.Replacement = replacement
 	if amount != nil {
 		refund.ApprovedAmount = *amount
 		result.Refund = &refund

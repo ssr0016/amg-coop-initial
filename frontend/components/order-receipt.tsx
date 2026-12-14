@@ -38,15 +38,10 @@ export function ReceiptActions({ orderId }: { orderId: string }) {
     setDownloading(true);
     setError("");
     try {
-      const { receiptPDF } = await import("../lib/receipt-pdf");
+      const { receiptPDF, downloadPDF } = await import("../lib/receipt-pdf");
       const pdf = await receiptPDF(receipt, kind);
       if (signal.aborted) return;
-      const url = URL.createObjectURL(pdf);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${orderCode(receipt.orderId)}-${kind === "receipt" ? "receipt" : "refund-confirmation"}.pdf`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadPDF(pdf, `${orderCode(receipt.orderId)}-${kind === "receipt" ? "receipt" : "refund-confirmation"}.pdf`);
     } catch {
       if (!signal.aborted) setError("The PDF could not be created. Please try again.");
     } finally {

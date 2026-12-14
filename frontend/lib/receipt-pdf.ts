@@ -1,19 +1,41 @@
 import { PDFDocument, StandardFonts } from "pdf-lib";
-import { formatCentavos } from "./returns";
+import { formatCentavos, replacementMethodLabel, type Replacement, type ReturnItem } from "./returns";
 import { orderCode, receiptDate, receiptPaymentMethod, type OrderReceipt } from "./receipts";
 
 const pdfMoney = (cents: string) => formatCentavos(cents).replace("₱", "PHP ");
 
-export async function receiptPDF(receipt: OrderReceipt, kind: "receipt" | "refund") {
+type OrderPDF = { kind: "receipt" | "refund"; receipt: OrderReceipt } |
+  { kind: "replacement"; orderId: string; replacement: Replacement; items: ReturnItem[] };
+
+export function receiptPDF(receipt: OrderReceipt, kind: "receipt" | "refund") {
+  return makeOrderPDF({ kind, receipt });
+}
+
+export function replacementPDF(orderId: string, replacement: Replacement, items: ReturnItem[]) {
+  return makeOrderPDF({ kind: "replacement", orderId, replacement, items });
+}
+
+export function downloadPDF(pdf: Blob, filename: string) {
+  const url = URL.createObjectURL(pdf);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function makeOrderPDF(input: OrderPDF) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const supported = new Set(font.getCharacterSet());
-  const title = kind === "refund" ? "Refund confirmation" : "Payment receipt";
+  const { kind } = input;
+  const orderId = kind === "replacement" ? input.orderId : input.receipt.orderId;
+  const title = kind === "replacement" ? "Replacement slip" : kind === "refund" ? "Refund confirmation" : "Payment receipt";
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Cannot render receipt text.");
 
-  pdf.setTitle(`${title} - ${orderCode(receipt.orderId)}`);
+  pdf.setTitle(`${title} - ${orderCode(orderId)}`);
   let page = pdf.addPage();
   let y = page.getHeight() - 48;
   const margin = 48;
@@ -62,8 +84,24 @@ export async function receiptPDF(receipt: OrderReceipt, kind: "receipt" | "refun
   }
 
   await text(title, 22);
-  await text(`Order: ${orderCode(receipt.orderId)}`);
-  await text(`Order reference: ${receipt.orderId}`);
+  await text(`Order: ${orderCode(orderId)}`);
+  await text(`Order reference: ${orderId}`);
+  if (input.kind === "replacement") {
+    const { replacement, items } = input;
+    await text(`Issued: ${receiptDate(replacement.issuedAt)} (PHT)`);
+    await text(`Handoff: ${replacementMethodLabel[replacement.method]}`);
+    if (replacement.details) await text(replacement.details);
+    if (replacement.receivedAt) await text(`Receipt confirmed: ${receiptDate(replacement.receivedAt)} (PHT)`);
+    y -= 10;
+    await text("Replacement items", 15);
+    for (const item of items) {
+      if (item.approvedQuantity) await text(`${item.approvedQuantity} x ${item.name}`);
+    }
+    const bytes = await pdf.save();
+    return new Blob([new Uint8Array(bytes)], { type: "application/pdf" });
+  }
+
+  const { receipt } = input;
   await text(`Seller: ${receipt.seller}`);
   await text(`Buyer: ${receipt.buyer}`);
   y -= 10;

@@ -3,7 +3,9 @@ package rest
 import (
 	"amg-ecommerce/backend/pkg/identity/user"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -20,6 +22,10 @@ const (
 	awaitingPayment        = "awaiting_payment"
 	awaitingReconciliation = "awaiting_reconciliation"
 	returnReconciled       = "reconciled"
+	awaitingReplacement    = "awaiting_replacement"
+	replacementIssued      = "replacement_issued"
+	replacementReceived    = "replacement_received"
+	refundOffered          = "refund_offered"
 )
 
 type returnReceipt struct {
@@ -131,12 +137,16 @@ func (s *Server) submitReturn(w http.ResponseWriter, r *http.Request, actor user
 		problem(w, http.StatusNotFound, "Order not found.")
 		return
 	}
-	var input struct {
-		RequestID string `json:"requestId"`
-		Reason    string `json:"reason"`
-		Details   string `json:"details"`
+	type submission struct {
+		RequestID           string               `json:"requestId"`
+		Reason              string               `json:"reason"`
+		Details             string               `json:"details"`
+		Items               []returnItemQuantity `json:"items,omitempty"`
+		Photo               []byte               `json:"photo,omitempty"`
+		PreferredResolution string               `json:"preferredResolution,omitempty"`
 	}
-	if !decode(w, r, &input) {
+	var input submission
+	if !decodeWithLimit(w, r, &input, returnPhotoBodyLimit) {
 		return
 	}
 	input.RequestID = strings.ToLower(input.RequestID)
@@ -145,7 +155,26 @@ func (s *Server) submitReturn(w http.ResponseWriter, r *http.Request, actor user
 		problem(w, http.StatusBadRequest, "Enter a valid request ID and a reason of up to 200 characters. Details may contain up to 1,000 characters.")
 		return
 	}
-	payload, err := json.Marshal(input)
+	if !normalizeReturnItems(input.Items) {
+		problem(w, http.StatusBadRequest, "Select at least one distinct item with a positive quantity.")
+		return
+	}
+	if input.PreferredResolution != "" && (len(input.Items) == 0 || (input.PreferredResolution != "refund" && input.PreferredResolution != "replacement")) {
+		problem(w, http.StatusBadRequest, "Select return items and choose refund or replacement.")
+		return
+	}
+	photoType, validPhoto := returnPhotoType(input.Photo)
+	if !validPhoto {
+		problem(w, http.StatusBadRequest, returnPhotoError)
+		return
+	}
+	photo := input.Photo
+	input.Photo = nil
+	// Keep only the attachment fingerprint in the audit input for retry comparison.
+	payload, err := json.Marshal(struct {
+		submission
+		PhotoHash string `json:"photoHash,omitempty"`
+	}{input, returnPhotoHash(photo)})
 	if err != nil {
 		internal(w, err)
 		return
@@ -185,11 +214,39 @@ func (s *Server) submitReturn(w http.ResponseWriter, r *http.Request, actor user
 	}
 	receipt.Status, receipt.Version, receipt.OccurredAt = returnPending, 1, receivedAt
 	err = tx.QueryRowContext(ctx, `
-INSERT INTO return_cases (order_id,reason,details,submitted_at,status,version)
-VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, order.ID, input.Reason, input.Details, receivedAt, receipt.Status, receipt.Version).Scan(&receipt.CaseID)
+INSERT INTO return_cases (order_id,reason,details,submitted_at,status,version,preferred_resolution)
+VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,'')) RETURNING id`, order.ID, input.Reason, input.Details,
+		receivedAt, receipt.Status, receipt.Version, input.PreferredResolution).Scan(&receipt.CaseID)
 	if err != nil {
 		internal(w, err)
 		return
 	}
+	err = saveRequestedReturnItems(ctx, tx, receipt, input.Items)
+	var conflict returnConflict
+	switch {
+	case errors.As(err, &conflict):
+		problem(w, http.StatusBadRequest, conflict.Error())
+		return
+	case err != nil:
+		internal(w, err)
+		return
+	}
+	if photo != nil {
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO return_case_messages (case_id,actor_id,request_id,sender_role,kind,body,photo_type,photo,sent_at)
+VALUES ($1,$2,$3,'member','message','',$4,$5,$6)`, receipt.CaseID, actor.ID, input.RequestID, photoType, photo, receivedAt)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+	}
 	finishReturn(w, ctx, tx, receipt, actor.ID, input.RequestID, payload, map[string]string{"reason": input.Reason}, http.StatusCreated)
+}
+
+func returnPhotoHash(photo []byte) string {
+	if photo == nil {
+		return ""
+	}
+	hash := sha256.Sum256(photo)
+	return hex.EncodeToString(hash[:])
 }

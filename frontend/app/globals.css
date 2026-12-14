@@ -180,6 +180,9 @@ button.text-link { min-height: 44px; font-size: .85rem; }
 .return-status-awaiting_reconciliation { background: #e4e7fb; color: #373b82; }
 .return-status-paid { background: #dcefeb; color: #18564d; }
 .return-status-reconciled { background: #275132; color: var(--white); }
+.return-status-awaiting_replacement, .return-status-refund_offered { background: #f4eacf; color: #654620; }
+.return-status-replacement_issued { background: #e4e7fb; color: #373b82; }
+.return-status-replacement_received { background: #275132; color: var(--white); }
 .admin-wrap { padding-block: 35px 70px; gap: clamp(1.3rem, 3vw, 2.2rem); min-height: 66vh; }
 .admin-content { min-width: 0; }
 .admin-menu-label { margin: 0 0 .65rem .7rem; }

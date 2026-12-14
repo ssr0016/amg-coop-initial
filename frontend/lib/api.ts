@@ -1,7 +1,7 @@
 import type {
   AdminProduct, CartChange, CheckoutInput, MarketCart, Order, Product, ProductInput, StockAdjustment, StockAdjustmentInput, StockHistory, User,
 } from "./models";
-import type { ReturnAction, ReturnDetail, ReturnQueue, ReturnReceipt, ReturnStatus } from "./returns";
+import type { ReplacementConfirmation, ReturnAction, ReturnDetail, ReturnMessageInput, ReturnMessages, ReturnQueue, ReturnReceipt, ReturnStatus, ReturnSubmission } from "./returns";
 import type { OrderReceipt } from "./receipts";
 
 export class MarketAPIError extends Error {
@@ -44,7 +44,7 @@ export const api = {
   orderReceipt: (id: string, signal: AbortSignal) =>
     request<OrderReceipt>(`orders/${encodeURIComponent(id)}/receipt`, { signal }),
   adminOrders: (signal: AbortSignal) => orders("admin/orders", signal),
-  submitReturn: (orderId: string, input: { requestId: string; reason: string; details: string }) =>
+  submitReturn: (orderId: string, input: ReturnSubmission & { requestId: string }) =>
     post<ReturnReceipt>(`orders/${encodeURIComponent(orderId)}/return`, input),
   adminReturns: (status: ReturnStatus | "", signal: AbortSignal, before?: string) => {
     const query = new URLSearchParams();
@@ -56,6 +56,14 @@ export const api = {
     request<ReturnDetail>(`admin/returns/${encodeURIComponent(id)}${beforeEvent ? `?beforeEvent=${encodeURIComponent(beforeEvent)}` : ""}`, { signal }),
   returnAction: (id: string, expectedVersion: number, requestId: string, action: ReturnAction) =>
     post<ReturnReceipt>(`admin/returns/${encodeURIComponent(id)}/${action.path}`, { ...action.body, expectedVersion, requestId }),
+  confirmReplacement: (id: string, expectedVersion: number, requestId: string, input: ReplacementConfirmation) =>
+    post<ReturnReceipt>(`returns/${encodeURIComponent(id)}/replacement/confirmation`, { ...input, expectedVersion, requestId }),
+  acceptRefundOffer: (id: string, expectedVersion: number, requestId: string) =>
+    post<ReturnReceipt>(`returns/${encodeURIComponent(id)}/refund-offer/acceptance`, { expectedVersion, requestId }),
+  returnMessages: (path: string, signal: AbortSignal, before?: string) =>
+    request<ReturnMessages>(`${path}${before ? `?before=${encodeURIComponent(before)}` : ""}`, { signal }),
+  postReturnMessage: (path: string, input: ReturnMessageInput & { requestId: string }) =>
+    post<{ id: string }>(path, input),
   fulfill: (id: string, input: { status: Order["status"]; expectedStatus: Order["status"]; trackingReference?: string; cashCollected?: boolean }) =>
     request<void>(`admin/orders/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(input) }),
   cancelOrder: (id: string) => request<void>(`orders/${encodeURIComponent(id)}/cancel`, { method: "PATCH" }),

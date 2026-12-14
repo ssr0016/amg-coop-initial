@@ -180,9 +180,12 @@ SELECT o.id, o.account_id, o.address, o.total_cents, o.payment_method, o.status,
 func (s *Server) memberOrders(w http.ResponseWriter, r *http.Request, account user.User) {
 	s.listOrders(w, r, orderListQuery+`,
 CASE WHEN c.id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
-    'id',c.id,'reason',c.reason,'details',NULLIF(c.details,''),'submittedAt',c.submitted_at,
+    'id',c.id,'reason',c.reason,'details',NULLIF(c.details,''),'submittedAt',c.submitted_at,'version',c.version,
     'status',CASE WHEN c.status IN ('awaiting_reconciliation','reconciled') THEN 'paid' ELSE c.status END,
-    'rejectionReason',c.rejection_reason,'approvedAmountCents',f.approved_amount_cents::text
+    'rejectionReason',c.rejection_reason,'approvedAmountCents',f.approved_amount_cents::text,
+    'items',`+returnItemsView+`, 'approvalReason',`+returnApprovalReasonView+`,
+    'preferredResolution',c.preferred_resolution,'replacement',`+returnReplacementView+`,
+    'offeredAmountCents',`+returnRefundOfferView+`
 )) END
 FROM orders o LEFT JOIN return_cases c ON c.order_id=o.id LEFT JOIN return_refunds f ON f.case_id=c.id
 WHERE o.account_id=$1 ORDER BY o.created_at DESC,o.id DESC`, true, account.ID)
