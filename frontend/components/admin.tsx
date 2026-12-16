@@ -13,6 +13,7 @@ import {
 import { completeOrder, requestItemReturn, savePaymentSettings, updateOrder } from "../lib/storage";
 import { Empty, OrderResolution, OrderStatusBadges, PendingLabel, useAction, usePendingAction } from "./shared";
 import { Products } from "./admin-products";
+import { AdminReturns } from "./admin-returns";
 import { Analytics } from "./analytics";
 import { orderCode, orderDate, OrderLines } from "./shop";
 
@@ -59,6 +60,7 @@ export function Admin({ path, store, userID }: { path: string; store: Store; use
     });
     return () => controller.abort();
   }, [path]);
+  const [ordersView, setOrdersView] = useState<"fulfillment" | "returns">("fulfillment");
   const [orders, setOrders] = useState<Order[]>();
   const [ordersError, setOrdersError] = useState("");
   const [ordersVersion, setOrdersVersion] = useState(0);
@@ -120,10 +122,18 @@ export function Admin({ path, store, userID }: { path: string; store: Store; use
       {path === "admin/members" && (memberError ? <p className="callout" role="alert">{memberError}</p> :
         members ? <Members members={members} onReview={replaceMember} /> : <p role="status">Loading member applications…</p>)}
       {path === "admin/products" && <Products key={userID} userID={userID} />}
-      {ordersError && (path === "admin" || path === "admin/orders") && <p role="alert" className="callout">{ordersError}</p>}
-      {path === "admin/orders" && !ordersError && (orders
-        ? <Orders orders={orders} members={members ?? []} refresh={() => setOrdersVersion((version) => version + 1)} />
-        : <p role="status">Loading orders…</p>)}
+      {ordersError && (path === "admin" || (path === "admin/orders" && ordersView === "fulfillment")) && <p role="alert" className="callout">{ordersError}</p>}
+      {path === "admin/orders" && <>
+        <div className="row-actions mt-4" role="group" aria-label="Order views">
+          <button type="button" className="button secondary" aria-pressed={ordersView === "fulfillment"}
+            onClick={() => setOrdersView("fulfillment")}>Fulfillment</button>
+          <button type="button" className="button secondary" aria-pressed={ordersView === "returns"}
+            onClick={() => setOrdersView("returns")}>Returns</button>
+        </div>
+        {ordersView === "returns" ? <AdminReturns members={members ?? []} /> : !ordersError && (orders
+          ? <Orders orders={orders} members={members ?? []} refresh={() => setOrdersVersion((version) => version + 1)} />
+          : <p role="status">Loading orders…</p>)}
+      </>}
       {path === "admin/settings" && <PaymentSettings settings={store.settings} />}
     </div>
   </section>;

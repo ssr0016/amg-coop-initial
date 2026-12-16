@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"time"
 
 	"amg-ecommerce/backend/pkg/identity/accesscontrol"
 	identityrest "amg-ecommerce/backend/pkg/identity/protocol/rest"
@@ -15,7 +16,8 @@ import (
 const productFields = "id,name,description,price_cents,stock,category,image,unit"
 
 type Server struct {
-	db *sql.DB
+	db           *sql.DB
+	returnWindow time.Duration
 }
 
 type product struct {
@@ -32,7 +34,11 @@ type product struct {
 type scanner interface{ Scan(...any) error }
 
 func NewServer(db *sql.DB, identity *identityrest.Server) http.Handler {
-	server := &Server{db: db}
+	return NewServerWithReturnWindow(db, identity, 0)
+}
+
+func NewServerWithReturnWindow(db *sql.DB, identity *identityrest.Server, returnWindow time.Duration) http.Handler {
+	server := &Server{db: db, returnWindow: returnWindow}
 	mux := http.NewServeMux()
 	health := func(w http.ResponseWriter, _ *http.Request) {
 		respond(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -52,9 +58,35 @@ func NewServer(db *sql.DB, identity *identityrest.Server) http.Handler {
 	mux.HandleFunc("PATCH /api/cart/{id}", identity.Require(accesscontrol.Shop, server.updateCart))
 	mux.HandleFunc("POST /api/checkout", identity.Require(accesscontrol.Shop, server.checkout))
 	mux.HandleFunc("GET /api/orders", identity.Require(accesscontrol.Shop, server.memberOrders))
+	mux.HandleFunc("GET /api/orders/{orderId}/receipt", identity.Require(accesscontrol.Shop, server.memberOrderReceipt))
 	mux.HandleFunc("GET /api/admin/orders", identity.Require(accesscontrol.ManageOrders, server.adminOrders))
 	mux.HandleFunc("PATCH /api/admin/orders/{id}", identity.Require(accesscontrol.ManageOrders, server.adminFulfillment))
 	mux.HandleFunc("PATCH /api/orders/{id}/cancel", identity.Require(accesscontrol.Shop, server.cancelMemberOrder))
+	mux.HandleFunc("POST /api/orders/{orderId}/return", identity.Require(accesscontrol.Shop, server.submitReturn))
+	mux.HandleFunc("GET /api/admin/returns", identity.Require(accesscontrol.ManageOrders, server.adminReturns))
+	mux.HandleFunc("GET /api/admin/returns/{caseId}", identity.Require(accesscontrol.ManageOrders, server.adminReturnDetail))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/decision", identity.Require(accesscontrol.ManageOrders, server.decideReturn))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/payment", identity.Require(accesscontrol.ManageOrders, server.recordReturnPayment))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/payment/correct", identity.Require(accesscontrol.ManageOrders, server.correctReturnPayment))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/payment-evidence/{kind}", identity.Require(accesscontrol.ManageOrders, server.saveReturnPaymentEvidence))
+	mux.HandleFunc("GET /api/admin/returns/{caseId}/payment-evidence/{kind}", identity.Require(accesscontrol.ManageOrders, server.staffReturnPaymentEvidence))
+	mux.HandleFunc("GET /api/orders/{orderId}/return/payment-evidence", identity.Require(accesscontrol.Shop, server.memberReturnPaymentEvidence))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/reconciliation", identity.Require(accesscontrol.ManageOrders, server.reconcileReturn))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/replacement", identity.Require(accesscontrol.ManageOrders, server.issueReturnReplacement))
+	mux.HandleFunc("POST /api/returns/{caseId}/replacement/confirmation", identity.Require(accesscontrol.Shop, server.confirmReturnReplacement))
+	mux.HandleFunc("POST /api/admin/returns/{caseId}/refund-offer", identity.Require(accesscontrol.ManageOrders, server.offerReturnRefund))
+	mux.HandleFunc("POST /api/returns/{caseId}/refund-offer/acceptance", identity.Require(accesscontrol.Shop, server.acceptReturnRefund))
+	for _, route := range []struct {
+		path       string
+		permission string
+	}{
+		{"/api/orders/{orderId}/return/messages", accesscontrol.Shop},
+		{"/api/admin/returns/{caseId}/messages", accesscontrol.ManageOrders},
+	} {
+		mux.HandleFunc("GET "+route.path, identity.Require(route.permission, server.returnMessages))
+		mux.HandleFunc("POST "+route.path, identity.Require(route.permission, server.postReturnMessage))
+		mux.HandleFunc("GET "+route.path+"/{messageId}/photo", identity.Require(route.permission, server.returnMessagePhoto))
+	}
 	return identity.ProtectOrigin(mux)
 }
 
@@ -109,7 +141,11 @@ func (s *Server) product(w http.ResponseWriter, r *http.Request) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, value any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	return decodeWithLimit(w, r, value, 16<<10)
+}
+
+func decodeWithLimit(w http.ResponseWriter, r *http.Request, value any, limit int64) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil || decoder.Decode(new(any)) != io.EOF {
 		problem(w, 400, "Enter valid request details.")

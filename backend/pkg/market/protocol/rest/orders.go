@@ -28,6 +28,9 @@ type order struct {
 	TrackingReference *string         `json:"trackingReference,omitempty"`
 	CashCollectedAt   *time.Time      `json:"cashCollectedAt,omitempty"`
 	CreatedAt         time.Time       `json:"createdAt"`
+	CanRequestReturn  *bool           `json:"canRequestReturn,omitempty"`
+	ReturnDeadline    *time.Time      `json:"returnDeadline,omitempty"`
+	ReturnCase        json.RawMessage `json:"returnCase,omitempty"`
 	Items             json.RawMessage `json:"items"`
 }
 
@@ -172,17 +175,29 @@ SELECT o.id, o.account_id, o.address, o.total_cents, o.payment_method, o.status,
            'productId', i.product_id, 'name', i.name, 'price', i.price_cents::numeric / 100,
            'quantity', i.quantity
        ) ORDER BY i.product_id) FROM order_items i WHERE i.order_id=o.id)
-FROM orders o`
+`
 
 func (s *Server) memberOrders(w http.ResponseWriter, r *http.Request, account user.User) {
-	s.listOrders(w, r, orderListQuery+" WHERE o.account_id=$1 ORDER BY o.created_at DESC, o.id DESC", account.ID)
+	s.listOrders(w, r, orderListQuery+`,
+CASE WHEN c.id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+    'id',c.id,'reason',c.reason,'details',NULLIF(c.details,''),'submittedAt',c.submitted_at,'version',c.version,
+    'status',CASE WHEN c.status IN ('awaiting_reconciliation','reconciled') THEN 'paid' ELSE c.status END,
+    'rejectionReason',c.rejection_reason,'approvedAmountCents',f.approved_amount_cents::text,
+    'items',`+returnItemsView+`, 'approvalReason',`+returnApprovalReasonView+`,
+    'preferredResolution',c.preferred_resolution,'replacement',`+returnReplacementView+`,
+    'offeredAmountCents',`+returnRefundOfferView+`,
+    'hasSharedPaymentEvidence',CASE WHEN evidence.shared_type IS NOT NULL THEN true END
+)) END
+FROM orders o LEFT JOIN return_cases c ON c.order_id=o.id LEFT JOIN return_refunds f ON f.case_id=c.id
+LEFT JOIN return_payment_evidence evidence ON evidence.case_id=c.id
+WHERE o.account_id=$1 ORDER BY o.created_at DESC,o.id DESC`, true, account.ID)
 }
 
 func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request, _ user.User) {
-	s.listOrders(w, r, orderListQuery+" ORDER BY o.created_at DESC, o.id DESC")
+	s.listOrders(w, r, orderListQuery+" FROM orders o ORDER BY o.created_at DESC, o.id DESC", false)
 }
 
-func (s *Server) listOrders(w http.ResponseWriter, r *http.Request, query string, args ...any) {
+func (s *Server) listOrders(w http.ResponseWriter, r *http.Request, query string, memberView bool, args ...any) {
 	rows, err := s.db.QueryContext(r.Context(), query, args...)
 	if err != nil {
 		internal(w, err)
@@ -190,13 +205,25 @@ func (s *Server) listOrders(w http.ResponseWriter, r *http.Request, query string
 	}
 	defer rows.Close()
 	orders := make([]order, 0)
+	now := time.Now()
 	for rows.Next() {
 		var item order
 		var cents int64
-		err := rows.Scan(&item.ID, &item.UserID, &item.Address, &cents, &item.PaymentMethod, &item.Status, &item.TrackingReference, &item.CashCollectedAt, &item.CreatedAt, &item.Items)
+		var returnCase []byte
+		fields := []any{&item.ID, &item.UserID, &item.Address, &cents, &item.PaymentMethod, &item.Status, &item.TrackingReference, &item.CashCollectedAt, &item.CreatedAt, &item.Items}
+		if memberView {
+			fields = append(fields, &returnCase)
+		}
+		err := rows.Scan(fields...)
 		if err != nil {
 			internal(w, err)
 			return
+		}
+		if memberView {
+			item.ReturnCase = returnCase
+			item.ReturnDeadline = returnDeadline(item.Status, item.PaymentMethod, item.CashCollectedAt, s.returnWindow)
+			eligible := len(item.ReturnCase) == 0 && beforeReturnDeadline(now, item.CashCollectedAt, item.ReturnDeadline)
+			item.CanRequestReturn = &eligible
 		}
 		item.Total = float64(cents) / 100
 		orders = append(orders, item)

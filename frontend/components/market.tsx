@@ -165,6 +165,7 @@ export function Market({ path }: { path: string }) {
   else if (path === "orders") body = ordersError
     ? <div className="wrap py-20" role="alert">{ordersError}</div>
     : memberOrders ? <History orders={memberOrders} instructions={store.settings.paymentInstructions}
+        refreshOrders={() => setOrdersVersion((version) => version + 1)}
         cancelLiveOrder={async (id) => {
           try {
             await api.cancelOrder(id);
