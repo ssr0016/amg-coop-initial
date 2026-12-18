@@ -80,6 +80,7 @@ export function Account({ registerMode, ready }: { registerMode: boolean; ready:
           <button className="button" disabled={!ready || Boolean(pending)}>
             {pending ? <PendingLabel>Processing...</PendingLabel> : registerMode ? "Create account" : "Sign in"}
           </button>
+          {!registerMode && <Link className="text-link" href="/forgot-password">Forgot password?</Link>}
           <p className="muted text-sm">{registerMode ? "Already registered? " : "New to the market? "}<Link className="text-link" href={registerMode ? "/login" : "/register"}>{registerMode ? "Sign in" : "Register"}</Link></p>
         </form>}
     </div>

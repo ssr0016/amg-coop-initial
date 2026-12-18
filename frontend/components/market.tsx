@@ -2,24 +2,20 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ShoppingBag, ArrowUpRight, Sprout, Truck } from "lucide-react";
-import { getStore, seedStore, setDemoUser, subscribe } from "../lib/storage";
-import { seed } from "../lib/seed";
+import { seedStore, setDemoUser } from "../lib/storage";
 import { Admin } from "./admin";
 import { Account } from "./account";
-import { Basket, Catalog, History, PaymentDetails, ProductDetail } from "./shop";
+import { PasswordRecovery } from "./password-recovery";
+import { Basket, Catalog, History, ProductDetail } from "./shop";
 import { PendingLabel, useAction } from "./shared";
 import { api, errorMessage, MarketAPIError } from "../lib/api";
 import type { CartChange, CheckoutInput, MarketCart, Order, Product, User } from "../lib/models";
 
-const serverSnapshot = () => null;
-
 export function Market({ path }: { path: string }) {
   const router = useRouter();
   const act = useAction();
-  const snapshot = useSyncExternalStore(subscribe, getStore, serverSnapshot);
-  const store = snapshot ?? seed;
   const [session, setSession] = useState<User | null>();
   const [sessionError, setSessionError] = useState("");
   const [catalog, setCatalog] = useState<Product[]>();
@@ -156,15 +152,16 @@ export function Market({ path }: { path: string }) {
   let body: ReactNode;
   if (role && sessionError) body = <div className="wrap py-20" role="alert">{sessionError}</div>;
   else if (blocked) body = <div className="wrap py-20" role="status">{session === undefined ? "Checking your session…" : "Redirecting…"}</div>;
-  else if (role === "admin" && user) body = <Admin path={path} store={store} userID={user.id} />;
+  else if (role === "admin" && user) body = <Admin path={path} userID={user.id} />;
   else if (path === "login" || path === "register") body = <Account registerMode={path === "register"} ready />;
+  else if (path === "forgot-password" || path === "reset-password") body = <PasswordRecovery reset={path === "reset-password"} />;
   else if (path === "cart" || path === "checkout") body = cartError && !cart
     ? <div className="wrap py-20" role="alert">{cartError}</div>
     : <Basket key={path} cart={cart} checkoutMode={path === "checkout"} pending={cartPending}
         changeCart={changeCart} placeOrder={placeOrder} />;
   else if (path === "orders") body = ordersError
     ? <div className="wrap py-20" role="alert">{ordersError}</div>
-    : memberOrders ? <History orders={memberOrders} instructions={store.settings.paymentInstructions}
+    : memberOrders ? <History orders={memberOrders}
         refreshOrders={() => setOrdersVersion((version) => version + 1)}
         cancelLiveOrder={async (id) => {
           try {
@@ -174,7 +171,7 @@ export function Market({ path }: { path: string }) {
           }
         }} />
     : <div className="wrap py-20" role="status">Loading orders…</div>;
-  else if (section === "payment-details") body = <PaymentDetails settings={store.settings} orderId={id} order={store.orders.find((order) => order.id === id && order.userId === user?.id)} />;
+  else if (section === "payment-details") body = <section className="wrap inner"><h1>Payment details</h1><p className="muted mt-2">Cash is collected when your order is delivered.</p><Link className="button mt-4" href="/orders">View my orders</Link></section>;
   else if (section === "products") body = product?.id !== id
     ? <div className="wrap py-20" role="status">Loading product…</div>
     : product.error ? <div className="wrap py-20" role="alert">{product.error}</div>

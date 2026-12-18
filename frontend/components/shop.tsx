@@ -10,11 +10,11 @@ import {
   ShoppingBasket, House, Backpack, Calculator, SoapDispenserDroplet, Gift,
 } from "lucide-react";
 import {
-  canRequestReturn, canSubmitPaymentReference, money, nextStatuses, orderTotal, paymentTypeLabel, preferredResolutionLabels, productCategories,
+  canRequestReturn, canSubmitPaymentReference, money, nextStatuses, orderTotal, preferredResolutionLabels, productCategories,
   returnDetailsMaxLength, returnPhotoMaxBytes, returnPhotoTypes, returnReasons,
-  type CartChange, type CheckoutInput, type MarketCart, type Order, type Product, type Settings, type User,
+  type CartChange, type CheckoutInput, type MarketCart, type Order, type Product, type User,
 } from "../lib/models";
-import { cancelOrder, cancelReturnRequest, completeOrder, requestReturn, submitPaymentReference } from "../lib/storage";
+import { cancelOrder, cancelReturnRequest, completeOrder, requestReturn } from "../lib/storage";
 import { errorMessage } from "../lib/api";
 import { orderCode } from "../lib/receipts";
 import { Empty, OrderResolution, OrderStatusBadges, PendingLabel, ProductThumbnail, Status, useAction, usePendingAction } from "./shared";
@@ -152,7 +152,6 @@ export function ProductDetail({ product, user, ...controls }: CartControls & { p
 }
 
 const codLabel = "Cash on Delivery / Pay to Admin";
-const paymentDetailsPath = "/payment-details";
 
 export function Basket({ cart, checkoutMode, pending, changeCart, placeOrder }: CartControls & {
   cart?: MarketCart;
@@ -249,79 +248,8 @@ export function OrderLines({ order }: { order: Order }) {
 export { orderCode } from "../lib/receipts";
 export const orderDate = (date: string) => new Intl.DateTimeFormat("en-PH", { dateStyle: "medium", timeZone: "Asia/Manila" }).format(new Date(date));
 
-export function PaymentDetails({ settings, orderId, order }: { settings: Settings; orderId?: string; order?: Order }) {
-  const act = useAction();
-  const backPath = orderId ? "/orders" : "/checkout";
-  const methods = settings.paymentMethods.filter(({ accountName, accountNumber }) => accountName && accountNumber);
-  const [accountId, setAccountId] = useState(order?.paymentAccount?.id ?? "");
-  const availableAccountId = methods.some((method) => method.id === accountId) ? accountId : "";
-  const awaitingConfirmation = order && canSubmitPaymentReference(order);
-
-  return <section className="wrap inner max-w-2xl">
-    <Link href={backPath} className="back"><ArrowLeft size={17} aria-hidden /> {orderId ? "Back to my orders" : "Back to checkout"}</Link>
-    <h1>Payment Details</h1>
-    {orderId && !order ? <Empty>This order is unavailable.</Empty> : <div className="stack mt-6">
-      <div className="panel stack">
-        {order && <div className="row">
-          <div><h2>{orderCode(order.id)}</h2><p className="muted">Order total <strong>{money(order.total)}</strong></p></div>
-          <OrderStatusBadges order={order} />
-        </div>}
-        {order && <OrderResolution order={order} />}
-        <div className="callout">
-          <p className="font-bold">{codLabel}</p>
-          <p className="mt-2 whitespace-pre-wrap">{settings.paymentInstructions}</p>
-        </div>
-        {methods.length > 0 ? <section className="stack">
-          <h2>Payment methods</h2>
-          {methods.map((method) => <div key={method.id} className="flex flex-col items-start justify-between gap-4 border-t border-(--border) pt-4 sm:flex-row">
-            <div className="min-w-0 wrap-anywhere">
-              <h3 className="mb-2 text-lg font-bold">{paymentTypeLabel(method)}</h3>
-              <dl className="grid gap-2">
-                <div><dt className="muted text-sm">Account name</dt><dd>{method.accountName}</dd></div>
-                <div><dt className="muted text-sm">Account number</dt><dd className="font-bold">{method.accountNumber}</dd></div>
-              </dl>
-            </div>
-            {method.qrCode && <figure className="mx-auto w-full max-w-[300px] shrink-0 sm:mx-0">
-              <img className="h-auto w-full rounded-lg border border-gray-200 bg-white p-2" src={method.qrCode}
-                alt={`Payment QR code for ${method.accountName} (${paymentTypeLabel(method)})`} referrerPolicy="no-referrer" />
-              <figcaption className="muted mt-2 text-center text-sm">Scan this QR code using your GCash or Bank app.</figcaption>
-            </figure>}
-          </div>)}
-        </section> : <p className="muted">The admin hasn’t added any payment accounts yet.</p>}
-        {!order && methods.length > 0 && <p>Place your order before sending payment so you can submit the reference for that order.</p>}
-      </div>
-      {order?.payment_reference && <div className="callout">
-        <p>Ref No: <strong>{order.payment_reference}</strong>{awaitingConfirmation && " · Awaiting admin confirmation"}</p>
-        {order.paymentAccount && <p>Paid to: {paymentTypeLabel(order.paymentAccount)} - {order.paymentAccount.accountName}
-          {" · "}{order.paymentAccount.accountNumber}</p>}
-      </div>}
-      {order && awaitingConfirmation && methods.length > 0 && <form className="panel stack" onSubmit={(event) => {
-        event.preventDefault();
-        const reference = String(new FormData(event.currentTarget).get("reference") ?? "");
-        act(() => submitPaymentReference(order.id, availableAccountId, reference), "Payment reference submitted. Awaiting admin confirmation.");
-      }}>
-        <h2>Submit a payment reference</h2>
-        <label>Account you paid
-          <select value={availableAccountId} required onChange={(event) => setAccountId(event.target.value)}>
-            <option value="" disabled>Choose a payment account</option>
-            {methods.map((method) => <option key={method.id} value={method.id}>
-              {paymentTypeLabel(method)} - {method.accountName} · {method.accountNumber}
-            </option>)}
-          </select>
-        </label>
-        <label>Payment Reference Number
-          <input name="reference" key={order.payment_reference} defaultValue={order.payment_reference}
-            placeholder="e.g. GCash Ref No." maxLength={100} required />
-        </label>
-        <div><button className="button w-full sm:w-auto">{order.payment_reference ? "Update Reference" : "Submit Payment Reference"}</button></div>
-      </form>}
-    </div>}
-  </section>;
-}
-
-export function History({ orders, instructions, cancelLiveOrder, refreshOrders }: {
+export function History({ orders, cancelLiveOrder, refreshOrders }: {
   orders: Order[];
-  instructions: string;
   cancelLiveOrder: (id: string) => Promise<void>;
   refreshOrders: () => void;
 }) {
@@ -379,7 +307,6 @@ export function History({ orders, instructions, cancelLiveOrder, refreshOrders }
         <div className="row-actions order-card-actions">
           <OrderStatusBadges order={order} />
           {order.status === "completed" && order.paymentMethod === "cod" && order.cashCollectedAt && <ReceiptActions orderId={order.id} />}
-          {!order.address && canSubmitPaymentReference(order) && <Link className="button secondary" href={`${paymentDetailsPath}/${order.id}`}>View Payment Details</Link>}
           {order.status === "paid" && <button type="button" className="button" aria-haspopup="dialog"
             onClick={() => setConfirmation({ order, action: "receive" })}>Order Received</button>}
           {(order.address ? order.status === "confirmed" : nextStatuses[order.status].includes("cancelled")) && <button type="button" className="button secondary" aria-haspopup="dialog"
@@ -404,11 +331,7 @@ export function History({ orders, instructions, cancelLiveOrder, refreshOrders }
           <div className="total"><span>Order total</span><strong>{money(order.total)}</strong></div>
           <div className="callout">
             <h3 className="font-bold">Payment instructions</h3>
-            {order.address ? <p className="text-sm">{order.cashCollectedAt ? "Cash collected on delivery." : order.status === "cancelled"
-              ? "Payment cancelled." : "Pay cash when your order arrives."}</p> : <>
-              <p className="text-sm">{codLabel}</p>
-              <p className="mt-2 whitespace-pre-wrap">{instructions}</p>
-            </>}
+            <p className="text-sm">{order.cashCollectedAt ? "Cash collected on delivery." : order.status === "cancelled" ? "Payment cancelled." : "Pay cash when your order arrives."}</p>
           </div>
           {order.address && <div><h3 className="font-bold">Delivery address</h3><p className="whitespace-pre-wrap wrap-anywhere">{order.address}</p></div>}
           {order.trackingReference && <div><h3 className="font-bold">Tracking reference</h3><p className="wrap-anywhere">{order.trackingReference}</p></div>}

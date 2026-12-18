@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const config: NextConfig = {
+  output: process.env.MARKET_STANDALONE_BUILD === "1" ? "standalone" : undefined,
   experimental: { useTypeScriptCli: false, workerThreads: true },
   async redirects() {
     const origin = process.env.MARKET_ORIGIN ?? "";

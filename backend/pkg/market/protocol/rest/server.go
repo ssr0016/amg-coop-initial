@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ const productFields = "id,name,description,price_cents,stock,category,image,unit
 type Server struct {
 	db           *sql.DB
 	returnWindow time.Duration
+	origin       string
 }
 
 type product struct {
@@ -38,16 +40,26 @@ func NewServer(db *sql.DB, identity *identityrest.Server) http.Handler {
 }
 
 func NewServerWithReturnWindow(db *sql.DB, identity *identityrest.Server, returnWindow time.Duration) http.Handler {
-	server := &Server{db: db, returnWindow: returnWindow}
+	server := &Server{db: db, returnWindow: returnWindow, origin: identity.Origin()}
 	mux := http.NewServeMux()
 	health := func(w http.ResponseWriter, _ *http.Request) {
 		respond(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
 	mux.HandleFunc("GET /healthz", health)
 	mux.HandleFunc("GET /api/health", health)
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := db.PingContext(ctx); err != nil {
+			respond(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+			return
+		}
+		respond(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
 	identity.Mount(mux)
 	mux.HandleFunc("GET /api/products", server.products)
 	mux.HandleFunc("GET /api/products/{id}", server.product)
+	mux.HandleFunc("GET /api/admin/settings", identity.Require(accesscontrol.ManageOrders, server.operationalSettings))
 	mux.HandleFunc("GET /api/admin/products", identity.Require(accesscontrol.ManageCatalog, server.adminProducts))
 	mux.HandleFunc("POST /api/admin/products", identity.Require(accesscontrol.ManageCatalog, server.createProduct))
 	mux.HandleFunc("PATCH /api/admin/products/{id}", identity.Require(accesscontrol.ManageCatalog, server.editProduct))

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"amg-ecommerce/backend/pkg/identity/user"
+	"amg-ecommerce/backend/pkg/notifications"
 )
 
 var (
@@ -23,6 +24,8 @@ var (
 type Store interface {
 	Create(context.Context, user.User, string, string, bool) error
 	FindByLogin(context.Context, string) (user.User, string, error)
+	RequestPasswordReset(context.Context, string, []byte, notifications.Message) error
+	ResetPassword(context.Context, []byte, string) error
 	Members(context.Context) ([]user.User, error)
 	Review(context.Context, string, string) (user.User, error)
 	AssignRole(context.Context, string, string, string) error

@@ -17,6 +17,7 @@ import (
 	"amg-ecommerce/backend/pkg/identity/storage/postgres"
 	marketrest "amg-ecommerce/backend/pkg/market/protocol/rest"
 	"amg-ecommerce/backend/pkg/market/storage/postgres/migrations"
+	"amg-ecommerce/backend/pkg/notifications"
 )
 
 func Run(ctx context.Context, seed bool) error {
@@ -56,7 +57,24 @@ func Run(ctx context.Context, seed bool) error {
 			return errors.New("MARKET_COD_RETURN_WINDOW must be a positive duration, such as 24h")
 		}
 	}
-	handler := marketrest.NewServerWithReturnWindow(db, identityrest.NewServer(service, origin), returnWindow)
+	switch os.Getenv("MARKET_EMAIL_MODE") {
+	case "", "off":
+	case "local":
+		workerCtx, stopWorker := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			notifications.Run(workerCtx, db, notifications.ProtectedSender{Sender: notifications.LocalInbox{DB: db}, Secret: []byte(os.Getenv("JWT_SIGNING_KEY"))})
+		}()
+		defer func() { stopWorker(); <-done }()
+	default:
+		return errors.New("MARKET_EMAIL_MODE must be off or local")
+	}
+	identity := identityrest.NewServer(service, origin)
+	if os.Getenv("MARKET_EMAIL_MODE") == "local" {
+		identity.EnableRecovery()
+	}
+	handler := marketrest.NewServerWithReturnWindow(db, identity, returnWindow)
 	server := &http.Server{
 		Addr: setting("MARKET_ADDR", "127.0.0.1:8080"), Handler: http.TimeoutHandler(handler, 10*time.Second, "request timed out"),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,

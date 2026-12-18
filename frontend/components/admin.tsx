@@ -6,11 +6,11 @@ import { ClipboardList, LayoutDashboard, Package, Settings as SettingsIcon, User
 import { api, errorMessage, MarketAPIError } from "../lib/api";
 import { downloadCsv } from "../lib/csv";
 import {
-  canSubmitPaymentReference, money, nextStatuses, paymentQrMaxBytes, paymentQrTypes, paymentTypeLabel, statuses, statusLabel,
+  canSubmitPaymentReference, money, nextStatuses, paymentTypeLabel, statuses, statusLabel,
   getOrderResolution, preferredResolutionLabels, resolutionLabels, returnDetailsMaxLength, returnPhotoMaxBytes, returnPhotoTypes,
-  type AdminProduct, type Order, type OrderStatus, type PaymentMethod, type Settings, type Store, type User,
+  type AdminProduct, type Order, type OrderStatus, type User,
 } from "../lib/models";
-import { completeOrder, requestItemReturn, savePaymentSettings, updateOrder } from "../lib/storage";
+import { completeOrder, requestItemReturn, updateOrder } from "../lib/storage";
 import { Empty, OrderResolution, OrderStatusBadges, PendingLabel, useAction, usePendingAction } from "./shared";
 import { Products } from "./admin-products";
 import { AdminReturns } from "./admin-returns";
@@ -48,7 +48,7 @@ function salesInPeriod(orders: Order[], period: SalesPeriod) {
   });
 }
 
-export function Admin({ path, store, userID }: { path: string; store: Store; userID: string }) {
+export function Admin({ path, userID }: { path: string; userID: string }) {
   const [products, setProducts] = useState<AdminProduct[]>();
   useEffect(() => {
     if (path !== "admin") return;
@@ -134,7 +134,7 @@ export function Admin({ path, store, userID }: { path: string; store: Store; use
           ? <Orders orders={orders} members={members ?? []} refresh={() => setOrdersVersion((version) => version + 1)} />
           : <p role="status">Loading orders…</p>)}
       </>}
-      {path === "admin/settings" && <PaymentSettings settings={store.settings} />}
+      {path === "admin/settings" && <OperationalSettings />}
     </div>
   </section>;
 }
@@ -488,88 +488,28 @@ function OrderForm({ order, contact, saving, markingPaid, requestingReturn, reso
   </>;
 }
 
-function PaymentSettings({ settings }: { settings: Settings }) {
-  const act = useAction();
-  const { pending, run } = usePendingAction();
-  const [methods, setMethods] = useState(settings.paymentMethods);
-  const [readingQr, setReadingQr] = useState<string>();
-
-  function editMethod(id: string, fields: Partial<Omit<PaymentMethod, "id">>) {
-    setMethods((current) => current.map((method) => method.id === id ? { ...method, ...fields } : method));
-  }
-
-  function readQr(id: string, event: ChangeEvent<HTMLInputElement>) {
-    const file = event.currentTarget.files?.[0];
-    event.currentTarget.value = "";
-    if (!file) return;
-    act(() => {
-      if (!paymentQrTypes.includes(file.type) || !file.size || file.size > paymentQrMaxBytes) {
-        throw new Error("Choose a PNG, JPEG, WebP, or GIF image up to 1 MB.");
-      }
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setReadingQr(undefined);
-        act(() => {
-          if (typeof reader.result !== "string") throw new Error("The QR code image could not be read. Choose another file.");
-          editMethod(id, { qrCode: reader.result });
-        });
-      };
-      reader.readAsDataURL(file);
-      setReadingQr(id);
+function OperationalSettings() {
+  const [settings, setSettings] = useState<Awaited<ReturnType<typeof api.operationalSettings>>>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    api.operationalSettings(controller.signal).then((value) => {
+      if (!controller.signal.aborted) setSettings(value);
+    }).catch((error) => {
+      if (!controller.signal.aborted) setError(errorMessage(error));
     });
-  }
-
-  return <form className="panel stack mt-6" onSubmit={(event) => {
-    event.preventDefault();
-    if (readingQr || pending) return;
-    const form = new FormData(event.currentTarget);
-    run(() => savePaymentSettings({
-      paymentInstructions: String(form.get("instructions") ?? ""),
-      paymentMethods: methods,
-    }), "Payment settings saved.");
-  }}>
-    <h2>Checkout payment</h2>
-    <p className="muted">Members see these details when they choose Cash on Delivery / Pay to Admin.</p>
-    <div className="field"><label htmlFor="payment-instructions">Payment instructions</label><textarea id="payment-instructions" name="instructions"
-      defaultValue={settings.paymentInstructions} rows={4} required maxLength={1200} disabled={Boolean(pending)} /></div>
-    <div className="row">
-      <h2>Payment methods</h2>
-      <button type="button" className="button secondary w-full sm:w-auto" disabled={Boolean(pending)}
-        onClick={() => {
-          const id = crypto.randomUUID();
-          setMethods((current) => [...current, { id, type: "gcash", accountName: "", accountNumber: "" }]);
-        }}>+ Add Payment Method</button>
-    </div>
-    {methods.length === 0 && <p className="muted">No payment methods added.</p>}
-    {methods.length > 0 && <p id="payment-qr-hint" className="muted text-sm">QR images are optional. Choose a PNG, JPEG, WebP, or GIF up to 1 MB.</p>}
-    {methods.map((method, index) => <fieldset key={method.id} className="panel stack" disabled={Boolean(pending)}>
-      <legend className="px-2 font-bold">Payment method {index + 1}</legend>
-      <div className="field-grid">
-        <label>Type<select value={method.type}
-          onChange={(event) => editMethod(method.id, { type: event.target.value as PaymentMethod["type"] })}>
-          <option value="gcash">GCash</option><option value="bank">Bank</option>
-        </select></label>
-        {method.type === "bank" && <label>Bank Name (optional)<input value={method.bankName ?? ""} maxLength={100}
-          onChange={(event) => editMethod(method.id, { bankName: event.target.value })} /></label>}
-        <label>Account Name<input value={method.accountName} required maxLength={100}
-          onChange={(event) => editMethod(method.id, { accountName: event.target.value })} /></label>
-        <label>Account Number<input value={method.accountNumber} required maxLength={100}
-          onChange={(event) => editMethod(method.id, { accountNumber: event.target.value })} /></label>
-      </div>
-      <label>QR Code Image<input type="file" accept={paymentQrTypes.join(",")} aria-describedby="payment-qr-hint"
-        disabled={Boolean(readingQr)} onChange={(event) => readQr(method.id, event)} /></label>
-      {readingQr === method.id && <p className="muted text-sm" role="status">Reading QR code…</p>}
-      {method.qrCode && <div className="stack">
-        <img className="w-32 max-w-full rounded border border-(--border)" src={method.qrCode}
-          alt={`Payment QR code for method ${index + 1}`} referrerPolicy="no-referrer" />
-        <div><button type="button" className="button secondary w-full sm:w-auto" disabled={readingQr === method.id}
-          onClick={() => editMethod(method.id, { qrCode: undefined })}>Remove QR Code</button></div>
-      </div>}
-      <div><button type="button" className="button secondary w-full sm:w-auto" disabled={readingQr === method.id}
-        onClick={() => setMethods((current) => current.filter(({ id }) => id !== method.id))}>Remove Payment Method</button></div>
-    </fieldset>)}
-    <div><button className="button w-full sm:w-auto" disabled={Boolean(readingQr || pending)}>
-      {pending ? <PendingLabel>Saving...</PendingLabel> : "Save payment settings"}
-    </button></div>
-  </form>;
+    return () => controller.abort();
+  }, []);
+  if (error) return <p className="callout" role="alert">{error}</p>;
+  if (!settings) return <p role="status">Loading settings…</p>;
+  return <section className="panel stack mt-6">
+    <h2>Current checkout configuration</h2>
+    <dl className="grid gap-4 sm:grid-cols-2">
+      <div><dt className="muted text-sm">Payment method</dt><dd className="font-bold">Cash on delivery</dd></div>
+      <div><dt className="muted text-sm">Currency</dt><dd className="font-bold">{settings.currency}</dd></div>
+      <div><dt className="muted text-sm">Return requests</dt><dd className="font-bold">{settings.returnsEnabled ? "Open" : "Closed"}</dd></div>
+      <div><dt className="muted text-sm">Return window</dt><dd className="font-bold">{settings.returnsEnabled ? settings.returnWindow : "Disabled"}</dd></div>
+    </dl>
+    <p className="muted text-sm">The return window is configured on the server. Delivery fees and online payment settings will be available once the cooperative confirms its policies and provider.</p>
+  </section>;
 }

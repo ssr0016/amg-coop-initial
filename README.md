@@ -65,13 +65,41 @@ npm --prefix frontend run test:commerce
 
 For the browser test, keep Go and Next.js running with a disposable database and export the same `ADMIN_EMAIL` and `ADMIN_PASSWORD` used for the seed. Set `MARKET_TEST_URL` if needed. Set `MARKET_CHROMIUM` to use a local Chromium-compatible executable. Both suites create synthetic member applications. The commerce suite places test orders, consumes stock, and uses the configured COD return window. Use a fresh disposable database for each run.
 
+## Local email delivery
+
+Set `MARKET_EMAIL_MODE=local` before starting Go to deliver notifications into the disposable database inbox. This mode also enables password recovery for local testing. The default `off` mode persists order and membership notifications without running a delivery worker. Production email delivery requires a provider and approved sender identity.
+
+```sql
+SELECT event_key, state, attempts, last_error FROM email_notifications;
+SELECT event_key, recipient, subject, body FROM local_email_inbox;
+```
+
+The inbox contains test email content, including password reset links. Use synthetic accounts and a disposable database. Keep the signing key stable while encrypted recovery emails are pending. See the [notification validation guide](specs/009-order-notifications/quickstart.md).
+
+## Local Docker Compose
+
+Copy `.env.compose.example` to `.env.compose`, replace both occurrences of the database password with the same generated hexadecimal password, and set a generated JWT signing key. Keep the file private. The database password and signing key can each be generated using `openssl rand -hex 32`.
+
+```sh
+docker compose --env-file .env.compose up --build -d db
+export ADMIN_EMAIL='admin@example.test'
+read -rsp 'Admin password: ' ADMIN_PASSWORD
+printf '\n'
+export ADMIN_PASSWORD
+docker compose --env-file .env.compose run --build --rm -e ADMIN_EMAIL -e ADMIN_PASSWORD backend seed-admin
+unset ADMIN_PASSWORD
+docker compose --env-file .env.compose up --build -d
+```
+
+Open http://localhost:3000. PostgreSQL data persists in the named Compose volume. Stop services with `docker compose --env-file .env.compose down`. The database and Go backend use the internal Compose network. See the [local operations and restore guide](backend/docs/local-operations.md). GitHub Actions checks Go integration tests and standalone frontend browser suites on pull requests and branch pushes.
+
 ## Deployment paths
 
 Use `frontend/` as the frontend build directory and `backend/` as the Go build directory. If the repository is linked to Vercel, set its project Root Directory to `frontend`. [Vercel monorepo settings](https://vercel.com/docs/monorepos)
 
 ## Demo and later slices
 
-Local checkout uses the merchandise subtotal and cash on delivery. Saved browser demo carts and orders are excluded from the live flow. Admin Products uses the live PostgreSQL catalog. Legacy manual payment settings and payment details remain demo screens. Xendit is the selected online payment provider, and its integration is deferred. Live COD returns and refunds use the Go API. Order notifications are planned in the roadmap.
+Local checkout uses the merchandise subtotal and cash on delivery. Saved browser demo carts and orders are excluded from the live flow. Admin Products uses the live PostgreSQL catalog. Admin Settings reads the active COD and return-window configuration from the Go API. The former manual payment screen directs members to their actual COD orders. Xendit is the selected online payment provider, and its integration is deferred. Live COD returns and refunds use the Go API. Order and membership notifications use the PostgreSQL outbox and controlled local inbox. Production email delivery is pending.
 
 The local audit flagged Next.js 16.4.3. The updated lockfile pins Next.js 16.5.1, and the audit of that lockfile returned zero findings. See the [Next.js security release](https://nextjs.org/blog/november-2026-security-release).
 

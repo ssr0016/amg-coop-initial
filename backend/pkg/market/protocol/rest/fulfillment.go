@@ -109,6 +109,19 @@ UPDATE orders SET status=$2,
     cash_collected_at=CASE WHEN $2='completed' THEN now() ELSE cash_collected_at END
 WHERE id=$1`, id, input.Status, input.TrackingReference)
 	if err == nil {
+		switch input.Status {
+		case "shipped":
+			err = s.queueOrderNotification(ctx, tx, id, "order-shipped", "Your order has been shipped. Check My Orders for tracking details.")
+		case "completed":
+			err = s.queueOrderNotification(ctx, tx, id, "order-payment-confirmed", "Your cash-on-delivery payment has been recorded. Your receipt is available in My Orders.")
+			if err == nil {
+				err = s.queueOrderNotification(ctx, tx, id, "order-delivered", "Your order has been delivered.")
+			}
+		case "cancelled":
+			err = s.queueOrderNotification(ctx, tx, id, "order-cancelled", "Your order has been cancelled.")
+		}
+	}
+	if err == nil {
 		err = tx.Commit()
 	}
 	if err != nil {

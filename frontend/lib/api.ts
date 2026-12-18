@@ -44,6 +44,7 @@ export const api = {
   orderReceipt: (id: string, signal: AbortSignal) =>
     request<OrderReceipt>(`orders/${encodeURIComponent(id)}/receipt`, { signal }),
   adminOrders: (signal: AbortSignal) => orders("admin/orders", signal),
+  operationalSettings: (signal: AbortSignal) => request<{ paymentMethod: "cod"; currency: "PHP"; returnWindow: string; returnsEnabled: boolean }>("admin/settings", { signal }),
   submitReturn: (orderId: string, input: ReturnSubmission & { requestId: string }) =>
     post<ReturnReceipt>(`orders/${encodeURIComponent(orderId)}/return`, input),
   adminReturns: (status: ReturnStatus | "", signal: AbortSignal, before?: string) => {
@@ -70,6 +71,8 @@ export const api = {
   register: (input: Pick<User, "name" | "email" | "memberId" | "contact"> & { password: string }) =>
     post<{ status: "pending"; message: string }>("auth/register", input),
   login: (email: string, password: string) => post<User>("auth/login", { email, password }),
+  requestPasswordReset: (email: string) => post<{ message: string }>("auth/password-reset/request", { email }),
+  resetPassword: (token: string, password: string) => post<void>("auth/password-reset/confirm", { token, password }),
   logout: () => post<void>("auth/logout"),
   session: async (signal: AbortSignal) => {
     try {

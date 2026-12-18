@@ -20,21 +20,28 @@ import (
 const sessionCookie = "amg_session"
 
 type Server struct {
-	auth          *authimpl.Service
-	origin        string
-	secure        bool
-	loginMu       sync.Mutex
-	loginAttempts map[string]int
-	loginWindow   time.Time
+	auth            *authimpl.Service
+	origin          string
+	secure          bool
+	recoveryEnabled bool
+	loginMu         sync.Mutex
+	loginAttempts   map[string]int
+	loginWindow     time.Time
 }
 
 func NewServer(service *authimpl.Service, origin string) *Server {
 	return &Server{auth: service, origin: origin, secure: strings.HasPrefix(origin, "https://"), loginAttempts: make(map[string]int)}
 }
 
+func (s *Server) Origin() string { return s.origin }
+
+func (s *Server) EnableRecovery() { s.recoveryEnabled = true }
+
 func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/register", s.register)
 	mux.HandleFunc("POST /api/auth/login", s.login)
+	mux.HandleFunc("POST /api/auth/password-reset/request", s.requestPasswordReset)
+	mux.HandleFunc("POST /api/auth/password-reset/confirm", s.resetPassword)
 	mux.HandleFunc("POST /api/auth/refresh", s.refresh)
 	mux.HandleFunc("POST /api/auth/logout", s.logout)
 	mux.HandleFunc("GET /api/auth/me", s.me)
@@ -120,7 +127,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if input.Email != nil && !s.checkOrigin(w, r) {
 		return
 	}
-	if !s.allowLogin(r.RemoteAddr) {
+	if !s.allowAuthAttempt(r.RemoteAddr, "login") {
 		w.Header().Set("Retry-After", "60")
 		problem(w, http.StatusTooManyRequests, "too many login attempts")
 		return
@@ -147,7 +154,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, account)
 }
 
-func (s *Server) allowLogin(address string) bool {
+func (s *Server) allowAuthAttempt(address, purpose string) bool {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		host = address
@@ -159,11 +166,12 @@ func (s *Server) allowLogin(address string) bool {
 		clear(s.loginAttempts)
 		s.loginWindow = now.Add(time.Minute)
 	}
-	attempts, exists := s.loginAttempts[host]
+	key := purpose + "/" + host
+	attempts, exists := s.loginAttempts[key]
 	if attempts >= 10 || (!exists && len(s.loginAttempts) >= 1024) {
 		return false
 	}
-	s.loginAttempts[host]++
+	s.loginAttempts[key]++
 	return true
 }
 

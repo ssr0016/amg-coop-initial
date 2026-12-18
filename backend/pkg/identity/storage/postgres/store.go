@@ -11,9 +11,10 @@ import (
 	"amg-ecommerce/backend/pkg/identity/accesscontrol"
 	"amg-ecommerce/backend/pkg/identity/auth"
 	"amg-ecommerce/backend/pkg/identity/user"
+	"amg-ecommerce/backend/pkg/notifications"
 )
 
-const fields = "id::text,name,email,COALESCE(member_id,''),contact,role,status"
+const fields = "id::text,name,email,COALESCE(member_id,''),contact,role,status,credential_version"
 
 type Store struct {
 	db *sql.DB
@@ -27,7 +28,7 @@ type scanner interface{ Scan(...any) error }
 
 func scanUser(row scanner, extra ...any) (user.User, error) {
 	var account user.User
-	err := row.Scan(append([]any{&account.ID, &account.Name, &account.Email, &account.MemberID, &account.Contact, &account.Role, &account.Status}, extra...)...)
+	err := row.Scan(append([]any{&account.ID, &account.Name, &account.Email, &account.MemberID, &account.Contact, &account.Role, &account.Status, &account.CredentialVersion}, extra...)...)
 	return account, err
 }
 
@@ -79,12 +80,33 @@ func (s *Store) Members(ctx context.Context) ([]user.User, error) {
 }
 
 func (s *Store) Review(ctx context.Context, id, status string) (user.User, error) {
-	account, err := scanUser(s.db.QueryRowContext(ctx, `UPDATE accounts SET status=$2
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return user.User{}, err
+	}
+	defer tx.Rollback()
+	account, err := scanUser(tx.QueryRowContext(ctx, `UPDATE accounts SET status=$2
  WHERE id::text=$1 AND role='member' AND status='pending' RETURNING `+fields, id, status))
 	if errors.Is(err, sql.ErrNoRows) {
-		err = auth.ErrReviewed
+		return user.User{}, auth.ErrReviewed
 	}
-	return account, err
+	if err != nil {
+		return user.User{}, err
+	}
+	body := "Your AMG Co-op Market membership application was declined. Contact the cooperative admin for assistance."
+	if status == user.Approved {
+		body = "Your AMG Co-op Market membership application was approved. You can now sign in and shop."
+	}
+	err = notifications.Queue(ctx, tx, notifications.Message{
+		Key:       "member-reviewed/" + account.ID,
+		Recipient: account.Email,
+		Subject:   "AMG Co-op Market membership decision",
+		Body:      body,
+	})
+	if err != nil {
+		return user.User{}, err
+	}
+	return account, tx.Commit()
 }
 
 func (s *Store) AssignRole(ctx context.Context, actorID, id, role string) error {
@@ -140,8 +162,9 @@ func (s *Store) AssignRole(ctx context.Context, actorID, id, role string) error 
 
 func lockApproved(ctx context.Context, tx *sql.Tx, account user.User) error {
 	var role string
-	err := tx.QueryRowContext(ctx, "SELECT role FROM accounts WHERE id=$1 AND status='approved' FOR UPDATE", account.ID).Scan(&role)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && role != account.Role) {
+	var version int64
+	err := tx.QueryRowContext(ctx, "SELECT role,credential_version FROM accounts WHERE id=$1 AND status='approved' FOR UPDATE", account.ID).Scan(&role, &version)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (role != account.Role || version != account.CredentialVersion)) {
 		return auth.ErrUnauthorized
 	}
 	return err

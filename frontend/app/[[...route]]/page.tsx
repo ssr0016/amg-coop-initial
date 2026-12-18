@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { Market } from "../../components/market";
 
-const routes = ["", "login", "register", "cart", "checkout", "orders", "payment-details", "admin",
+const routes = ["", "login", "register", "forgot-password", "reset-password", "cart", "checkout", "orders", "payment-details", "admin",
   "admin/members", "admin/products", "admin/orders", "admin/settings"];
 
 export default async function Page({ params }: { params: Promise<{ route?: string[] }> }) {

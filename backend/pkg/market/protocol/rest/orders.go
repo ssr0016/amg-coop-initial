@@ -104,6 +104,9 @@ SELECT id, address, total_cents FROM orders WHERE account_id=$1 AND cart_revisio
 
 	id, err = placeOrder(ctx, tx, account.ID, revision, input.Address, products.total)
 	if err == nil {
+		err = s.queueOrderNotification(ctx, tx, id, "order-confirmed", "Thank you for your order! AMG received your order.")
+	}
+	if err == nil {
 		err = tx.Commit()
 	}
 	if err != nil {

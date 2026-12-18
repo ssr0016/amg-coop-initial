@@ -122,6 +122,32 @@ WHERE c.id=$1 AND (NOT $2::boolean OR o.account_id=$3)`, caseID, action.memberOn
 		internal(w, err)
 		return
 	}
+	var notification string
+	switch action.name {
+	case "reject":
+		notification = "Your return request was declined. Review the decision in My Orders."
+	case "approve":
+		notification = "Your return refund was approved. Check My Orders for updates."
+	case "approve_replacement":
+		notification = "Your replacement request was approved. Check My Orders for updates."
+	case "record_payment":
+		notification = "Your refund payment was recorded. Your refund confirmation is available in My Orders."
+	case "correct_payment":
+		notification = "Your refund payment record was corrected. Review the updated confirmation in My Orders."
+	case "issue_replacement":
+		notification = "Your replacement was issued. Check My Orders for handoff details."
+	case "offer_refund":
+		notification = "A refund has been offered for your return. Review the offer in My Orders."
+	case "confirm_replacement":
+		notification = "Receipt of your replacement was confirmed. Your return is complete."
+	}
+	if notification != "" {
+		event := "return-" + receipt.CaseID + "-" + strconv.Itoa(receipt.Version)
+		if err := s.queueOrderNotification(ctx, tx, receipt.OrderID, event, notification); err != nil {
+			internal(w, err)
+			return
+		}
+	}
 	finishReturn(w, ctx, tx, receipt, actor.ID, input.RequestID, payload, evidence, http.StatusOK)
 }
 
